@@ -12,8 +12,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract wanzify-v12.zip
-        run: unzip -o wanzify-v12.zip
+      - name: Extract wanzify-v13.zip
+        run: unzip -o wanzify-v13.zip
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
