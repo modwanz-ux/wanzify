@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Wanzify" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/bg_dark</item>
+        <item name="android:statusBarColor">@color/bg_dark</item>
+        <item name="android:navigationBarColor">@color/card_dark</item>
+        <item name="colorPrimary">@color/purple_accent</item>
+        <item name="colorSecondary">@color/blue_accent</item>
+    </style>
+</resources>
