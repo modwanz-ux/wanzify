@@ -12,8 +12,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract wanzify-v33.zip
-        run: unzip -o wanzify-v33.zip
+      - name: Prepare project sources
+        run: |
+          if [ -f wanzify-v33.zip ]; then
+            unzip -o wanzify-v33.zip
+          else
+            echo "Project sources are already at repository root; skipping ZIP extraction."
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
