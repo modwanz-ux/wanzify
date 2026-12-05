@@ -1,0 +1,32 @@
+{
+  "name": "WANZIFY Dev Environment (Go + Android Build Tools)",
+  "image": "mcr.microsoft.com/devcontainers/go:1.22-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/java:1": {
+      "version": "17",
+      "jdkDistro": "tem",
+      "installGradle": false
+    }
+  },
+  "forwardPorts": [8080],
+  "portsAttributes": {
+    "8080": {
+      "label": "WANZIFY API (Dev Only)",
+      "onAutoForward": "notify"
+    }
+  },
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y sqlite3 libsqlite3-dev ffmpeg jq curl && go version && java -version && sqlite3 --version",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go",
+        "fwcd.kotlin",
+        "qwtel.sqlite-viewer"
+      ],
+      "settings": {
+        "go.useLanguageServer": true,
+        "terminal.integrated.defaultProfile.linux": "bash"
+      }
+    }
+  }
+}
