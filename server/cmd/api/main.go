@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"time"
 
+	"wanzify-server/internal/auth"
 	"wanzify-server/internal/config"
 	"wanzify-server/internal/database"
+	"wanzify-server/internal/handlers"
 )
 
 func main() {
@@ -23,6 +25,9 @@ func main() {
 	}
 	defer db.Close()
 
+	authHandler := &handlers.AuthHandler{DB: db, Cfg: cfg}
+	trackHandler := &handlers.TrackHandler{DB: db, Cfg: cfg}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -34,6 +39,16 @@ func main() {
 			"timestamp": time.Now().Format(time.RFC3339),
 		})
 	})
+
+	// Endpoint Autentikasi
+	mux.HandleFunc("POST /api/auth/register", authHandler.Register)
+	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
+	mux.HandleFunc("GET /api/auth/me", auth.RequireAuth(cfg.JWTSecret, authHandler.Me))
+
+	// Endpoint Lagu (Upload, List/Search FTS5, & Streaming Byte-Range)
+	mux.HandleFunc("POST /api/tracks/upload", auth.RequireAuth(cfg.JWTSecret, trackHandler.Upload))
+	mux.HandleFunc("GET /api/tracks", trackHandler.List)
+	mux.HandleFunc("GET /api/tracks/{id}/stream", trackHandler.Stream)
 
 	addr := fmt.Sprintf("%s:%s", cfg.ServerHost, cfg.ServerPort)
 	log.Printf("Wanzify Server berjalan di http://%s", addr)
