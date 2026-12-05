@@ -45,10 +45,12 @@ func main() {
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
 	mux.HandleFunc("GET /api/auth/me", auth.RequireAuth(cfg.JWTSecret, authHandler.Me))
 
-	// Endpoint Lagu (Upload, List/Search FTS5, & Streaming Byte-Range)
+	// Endpoint Lagu (Upload, List/Search FTS5, Streaming, Cover, & Delete)
 	mux.HandleFunc("POST /api/tracks/upload", auth.RequireAuth(cfg.JWTSecret, trackHandler.Upload))
 	mux.HandleFunc("GET /api/tracks", trackHandler.List)
 	mux.HandleFunc("GET /api/tracks/{id}/stream", trackHandler.Stream)
+	mux.HandleFunc("GET /api/tracks/{id}/cover", trackHandler.Cover)
+	mux.HandleFunc("DELETE /api/tracks/{id}", auth.RequireAuth(cfg.JWTSecret, trackHandler.Delete))
 
 	// Web UI Pemutar Musik
 	mux.Handle("GET /", http.FileServer(http.Dir("web")))

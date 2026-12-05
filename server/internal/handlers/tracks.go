@@ -37,6 +37,10 @@ func generateID() string {
 	return hex.EncodeToString(b)
 }
 
+func coverPathFromAudio(audioPath, id string) string {
+	return filepath.Join(filepath.Dir(audioPath), id+".jpg")
+}
+
 func (h *TrackHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -56,7 +60,6 @@ func (h *TrackHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	// Pilih volume pertama yang tersedia
 	var volID, volPath string
 	for k, v := range h.Cfg.StorageVolumes {
 		volID, volPath = k, v
@@ -93,6 +96,7 @@ func (h *TrackHandler) Upload(w http.ResponseWriter, r *http.Request) {
 
 	fallbackTitle := strings.TrimSuffix(header.Filename, filepath.Ext(header.Filename))
 	meta := media.ExtractMetadata(destPath, fallbackTitle)
+	media.ExtractCover(destPath, coverPathFromAudio(destPath, id))
 
 	mimeType := header.Header.Get("Content-Type")
 	if mimeType == "" || mimeType == "application/octet-stream" {
@@ -106,6 +110,7 @@ func (h *TrackHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		os.Remove(destPath)
+		os.Remove(coverPathFromAudio(destPath, id))
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "gagal menyimpan metadata ke database"})
 		return
@@ -183,6 +188,48 @@ func (h *TrackHandler) Stream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", mimeType)
-	// http.ServeContent otomatis mendukung HTTP Range (seek audio & byte-tracked download)
 	http.ServeContent(w, r, stat.Name(), stat.ModTime(), f)
+}
+
+func (h *TrackHandler) Cover(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var filePath string
+	if err := h.DB.QueryRow("SELECT file_path FROM tracks WHERE id = ?", id).Scan(&filePath); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	coverPath := coverPathFromAudio(filePath, id)
+	if _, err := os.Stat(coverPath); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, coverPath)
+}
+
+func (h *TrackHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	id := r.PathValue("id")
+
+	var filePath string
+	err := h.DB.QueryRow("SELECT file_path FROM tracks WHERE id = ?", id).Scan(&filePath)
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "lagu tidak ditemukan"})
+		return
+	}
+
+	if _, err := h.DB.Exec("DELETE FROM tracks WHERE id = ?", id); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]string{"error": "gagal menghapus data lagu"})
+		return
+	}
+
+	_ = os.Remove(filePath)
+	_ = os.Remove(coverPathFromAudio(filePath, id))
+
+	json.NewEncoder(w).Encode(map[string]string{"message": "lagu berhasil dihapus", "id": id})
 }
