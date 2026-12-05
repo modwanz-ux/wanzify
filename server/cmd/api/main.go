@@ -25,8 +25,13 @@ func main() {
 	}
 	defer db.Close()
 
+	if err := handlers.InitPlaylistSchema(db); err != nil {
+		log.Fatalf("Gagal migrasi tabel playlist: %v", err)
+	}
+
 	authHandler := &handlers.AuthHandler{DB: db, Cfg: cfg}
 	trackHandler := &handlers.TrackHandler{DB: db, Cfg: cfg}
+	playlistHandler := &handlers.PlaylistHandler{DB: db}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
@@ -45,12 +50,20 @@ func main() {
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
 	mux.HandleFunc("GET /api/auth/me", auth.RequireAuth(cfg.JWTSecret, authHandler.Me))
 
-	// Endpoint Lagu (Upload, List/Search FTS5, Streaming, Cover, & Delete)
+	// Endpoint Lagu
 	mux.HandleFunc("POST /api/tracks/upload", auth.RequireAuth(cfg.JWTSecret, trackHandler.Upload))
 	mux.HandleFunc("GET /api/tracks", trackHandler.List)
 	mux.HandleFunc("GET /api/tracks/{id}/stream", trackHandler.Stream)
 	mux.HandleFunc("GET /api/tracks/{id}/cover", trackHandler.Cover)
 	mux.HandleFunc("DELETE /api/tracks/{id}", auth.RequireAuth(cfg.JWTSecret, trackHandler.Delete))
+
+	// Endpoint Playlist
+	mux.HandleFunc("GET /api/playlists", playlistHandler.List)
+	mux.HandleFunc("POST /api/playlists", auth.RequireAuth(cfg.JWTSecret, playlistHandler.Create))
+	mux.HandleFunc("DELETE /api/playlists/{id}", auth.RequireAuth(cfg.JWTSecret, playlistHandler.Delete))
+	mux.HandleFunc("GET /api/playlists/{id}/tracks", playlistHandler.GetTracks)
+	mux.HandleFunc("POST /api/playlists/{id}/tracks", auth.RequireAuth(cfg.JWTSecret, playlistHandler.AddTrack))
+	mux.HandleFunc("DELETE /api/playlists/{id}/tracks/{trackId}", auth.RequireAuth(cfg.JWTSecret, playlistHandler.RemoveTrack))
 
 	// Web UI Pemutar Musik
 	mux.Handle("GET /", http.FileServer(http.Dir("web")))

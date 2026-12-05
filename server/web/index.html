@@ -32,12 +32,30 @@
     }
     .btn-ghost { background: var(--card); border: 1px solid var(--border); color: var(--text); }
     .container { max-width: 720px; margin: 0 auto; padding: 16px; }
-    .toolbar { display: flex; gap: 10px; margin-bottom: 16px; }
+    .toolbar { display: flex; gap: 10px; margin-bottom: 12px; }
     .search-input {
       flex: 1; background: var(--card); border: 1px solid var(--border);
       border-radius: 14px; padding: 11px 14px; color: var(--text); font-size: 0.95rem; outline: none;
     }
     .search-input:focus { border-color: #6366f1; }
+
+    /* Playlist Bar */
+    .playlist-bar {
+      display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 12px;
+      scrollbar-width: none;
+    }
+    .playlist-bar::-webkit-scrollbar { display: none; }
+    .pl-chip {
+      display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+      background: var(--card); border: 1px solid var(--border); color: var(--muted);
+      border-radius: 999px; padding: 7px 14px; font-size: 0.82rem; font-weight: 600; cursor: pointer;
+    }
+    .pl-chip.active { background: var(--accent); color: #fff; border-color: transparent; }
+    .pl-chip.new-pl { border-style: dashed; color: #a78bfa; border-color: #7c3aed; }
+    .pl-del {
+      margin-left: 2px; font-size: 0.85rem; opacity: 0.8; padding: 0 2px;
+    }
+
     .progress-box {
       display: none; background: var(--card); border: 1px solid var(--border);
       border-radius: 14px; padding: 12px; margin-bottom: 16px; font-size: 0.85rem;
@@ -57,9 +75,7 @@
       display: flex; align-items: center; justify-content: center; font-size: 1.1rem;
       flex-shrink: 0; overflow: hidden;
     }
-    .track-icon img {
-      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
-    }
+    .track-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
     .track-info { flex: 1; min-width: 0; }
     .track-title { font-weight: 600; font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .track-artist { font-size: 0.8rem; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -68,12 +84,9 @@
       border-radius: 10px; width: 32px; height: 32px; font-size: 0.9rem;
       cursor: pointer; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
     }
-    .dl-btn {
-      background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3);
-    }
-    .del-btn {
-      background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3);
-    }
+    .pl-add-btn { background: rgba(124, 58, 237, 0.15); color: #a78bfa; border: 1px solid rgba(124, 58, 237, 0.35); }
+    .dl-btn { background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); }
+    .del-btn { background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); }
     .empty { text-align: center; color: var(--muted); padding: 40px 16px; font-size: 0.9rem; }
 
     /* Bottom Player */
@@ -96,7 +109,7 @@
     .seek-row { display: flex; align-items: center; gap: 8px; font-size: 0.75rem; color: var(--muted); }
     input[type="range"] { flex: 1; accent-color: #7c3aed; height: 4px; cursor: pointer; }
 
-    /* Auth Modal */
+    /* Modals */
     .modal-bg {
       display: none; position: fixed; inset: 0; z-index: 50;
       background: rgba(0, 0, 0, 0.75); align-items: center; justify-content: center; padding: 16px;
@@ -113,6 +126,12 @@
     }
     .modal-actions { display: flex; gap: 8px; margin-top: 6px; }
     .modal-msg { font-size: 0.8rem; color: #f87171; margin-bottom: 10px; min-height: 16px; }
+    .pl-pick-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; margin-bottom: 12px; }
+    .pl-pick-item {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+      padding: 10px 12px; color: var(--text); text-align: left; cursor: pointer; font-size: 0.9rem;
+    }
+    .pl-pick-item:hover { border-color: #7c3aed; }
   </style>
 </head>
 <body>
@@ -129,6 +148,8 @@
       <button id="uploadBtn" class="btn" style="display:none" onclick="document.getElementById('fileInput').click()">+ Upload</button>
       <input id="fileInput" type="file" accept="audio/*" style="display:none" />
     </div>
+
+    <div id="playlistBar" class="playlist-bar"></div>
 
     <div id="progressBox" class="progress-box">
       <div id="progressText">Memproses... 0%</div>
@@ -161,9 +182,10 @@
     </div>
   </div>
 
+  <!-- Auth Modal -->
   <div id="authModal" class="modal-bg">
     <div class="modal">
-      <h2 id="modalTitle">Masuk ke Wanzify</h2>
+      <h2>Masuk ke Wanzify</h2>
       <div id="authMsg" class="modal-msg"></div>
       <input id="authUser" class="field" placeholder="Username" />
       <input id="authPass" class="field" type="password" placeholder="Password" />
@@ -175,10 +197,22 @@
     </div>
   </div>
 
+  <!-- Add to Playlist Modal -->
+  <div id="plModal" class="modal-bg">
+    <div class="modal">
+      <h2>Tambah ke Playlist</h2>
+      <div id="plPickList" class="pl-pick-list"></div>
+      <button class="btn btn-ghost" style="width:100%" onclick="closePlModal()">Batal</button>
+    </div>
+  </div>
+
   <audio id="audio"></audio>
 
   <script>
     let tracks = [];
+    let playlists = [];
+    let activePlaylistId = '';
+    let pendingTrackId = '';
     let currentIndex = -1;
     let token = localStorage.getItem('wanzify_token') || '';
     const audio = document.getElementById('audio');
@@ -193,9 +227,7 @@
       const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
       return m + ':' + String(s).padStart(2, '0');
     }
-    function fmtMB(bytes) {
-      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
-    }
+    function fmtMB(bytes) { return (bytes / (1024 * 1024)).toFixed(2) + ' MB'; }
 
     async function checkAuth() {
       const authArea = document.getElementById('authArea');
@@ -203,6 +235,7 @@
       if (!token) {
         authArea.innerHTML = '<button class="btn" onclick="openAuth()">Masuk</button>';
         uploadBtn.style.display = 'none';
+        renderPlaylists();
         renderTracks();
         return;
       }
@@ -212,6 +245,7 @@
         const user = await res.json();
         authArea.innerHTML = `<button class="btn btn-ghost" onclick="logout()">${esc(user.username)} (Keluar)</button>`;
         uploadBtn.style.display = 'inline-block';
+        renderPlaylists();
         renderTracks();
       } catch {
         logout();
@@ -249,8 +283,101 @@
       }
     }
 
+    async function loadPlaylists() {
+      const res = await fetch('/api/playlists');
+      playlists = await res.json();
+      renderPlaylists();
+    }
+
+    function renderPlaylists() {
+      const bar = document.getElementById('playlistBar');
+      let html = `<div class="pl-chip ${activePlaylistId === '' ? 'active' : ''}" onclick="selectPlaylist('')">Semua Lagu</div>`;
+      html += playlists.map(p => `
+        <div class="pl-chip ${activePlaylistId === p.id ? 'active' : ''}" onclick="selectPlaylist('${p.id}')">
+          <span>${esc(p.name)} (${p.track_count})</span>
+          ${token ? `<span class="pl-del" title="Hapus Playlist" onclick="deletePlaylist(event, '${p.id}', '${esc(p.name).replace(/'/g, "\\'")}')">×</span>` : ''}
+        </div>
+      `).join('');
+      if (token) {
+        html += `<div class="pl-chip new-pl" onclick="createPlaylist()">+ Playlist</div>`;
+      }
+      bar.innerHTML = html;
+    }
+
+    function selectPlaylist(id) {
+      activePlaylistId = id;
+      currentIndex = -1;
+      document.getElementById('searchInput').value = '';
+      renderPlaylists();
+      loadTracks();
+    }
+
+    async function createPlaylist() {
+      const name = prompt('Nama playlist baru:');
+      if (!name || !name.trim()) return;
+      const res = await fetch('/api/playlists', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ name: name.trim() })
+      });
+      if (res.ok) loadPlaylists();
+      else alert('Gagal membuat playlist');
+    }
+
+    async function deletePlaylist(ev, id, name) {
+      ev.stopPropagation();
+      if (!confirm(`Hapus playlist "${name}"? (File lagu tidak ikut terhapus)`)) return;
+      const res = await fetch('/api/playlists/' + id, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      if (res.ok) {
+        if (activePlaylistId === id) activePlaylistId = '';
+        await loadPlaylists();
+        loadTracks();
+      }
+    }
+
+    function openPlModal(ev, trackId) {
+      ev.stopPropagation();
+      if (!playlists.length) { alert('Buat playlist dulu dengan tombol "+ Playlist"'); return; }
+      pendingTrackId = trackId;
+      document.getElementById('plPickList').innerHTML = playlists.map(p => `
+        <button class="pl-pick-item" onclick="addTrackToPlaylist('${p.id}')">${esc(p.name)} (${p.track_count} lagu)</button>
+      `).join('');
+      document.getElementById('plModal').classList.add('open');
+    }
+    function closePlModal() { document.getElementById('plModal').classList.remove('open'); pendingTrackId = ''; }
+
+    async function addTrackToPlaylist(playlistId) {
+      if (!pendingTrackId) return;
+      const res = await fetch(`/api/playlists/${playlistId}/tracks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ track_id: pendingTrackId })
+      });
+      closePlModal();
+      if (res.ok) loadPlaylists();
+      else alert('Gagal menambahkan lagu ke playlist');
+    }
+
+    async function removeTrackFromPlaylist(ev, trackId) {
+      ev.stopPropagation();
+      if (!activePlaylistId || !token) return;
+      const res = await fetch(`/api/playlists/${activePlaylistId}/tracks/${trackId}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      if (res.ok) {
+        loadPlaylists();
+        loadTracks();
+      }
+    }
+
     async function loadTracks(q = '') {
-      const url = q ? '/api/tracks?q=' + encodeURIComponent(q) : '/api/tracks';
+      let url = activePlaylistId
+        ? `/api/playlists/${activePlaylistId}/tracks`
+        : (q ? '/api/tracks?q=' + encodeURIComponent(q) : '/api/tracks');
       const res = await fetch(url);
       tracks = await res.json();
       renderTracks();
@@ -260,7 +387,6 @@
       ev.stopPropagation();
       const t = tracks[index];
       if (!t) return;
-
       const box = document.getElementById('progressBox');
       const txt = document.getElementById('progressText');
       const bar = document.getElementById('progressBar');
@@ -271,7 +397,6 @@
       try {
         const res = await fetch('/api/tracks/' + t.id + '/stream');
         if (!res.ok) throw new Error('Gagal mengunduh file');
-
         const total = parseInt(res.headers.get('Content-Length') || t.file_size || '0', 10);
         const reader = res.body.getReader();
         const chunks = [];
@@ -290,13 +415,11 @@
             txt.textContent = `Mengunduh ${t.title}... ${fmtMB(received)}`;
           }
         }
-
         const blob = new Blob(chunks, { type: res.headers.get('Content-Type') || 'audio/mpeg' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        const safeName = `${t.artist} - ${t.title}`.replace(/[\\/:*?"<>|]/g, '_');
         a.href = url;
-        a.download = safeName + '.mp3';
+        a.download = `${t.artist} - ${t.title}`.replace(/[\\/:*?"<>|]/g, '_') + '.mp3';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -311,20 +434,18 @@
     async function deleteTrack(ev, id, title) {
       ev.stopPropagation();
       if (!token) return;
-      if (!confirm(`Hapus lagu "${title}"?`)) return;
+      if (!confirm(`Hapus lagu "${title}" dari server?`)) return;
       const res = await fetch('/api/tracks/' + id, {
         method: 'DELETE',
         headers: { Authorization: 'Bearer ' + token }
       });
       if (res.ok) {
         if (tracks[currentIndex] && tracks[currentIndex].id === id) {
-          audio.pause();
-          audio.src = '';
-          currentIndex = -1;
-          playBtn.textContent = '▶';
+          audio.pause(); audio.src = ''; currentIndex = -1; playBtn.textContent = '▶';
           document.getElementById('nowTitle').textContent = 'Belum ada lagu dipilih';
           document.getElementById('nowArtist').textContent = 'Wanzify Player';
         }
+        loadPlaylists();
         loadTracks(document.getElementById('searchInput').value.trim());
       } else {
         alert('Gagal menghapus lagu');
@@ -334,7 +455,9 @@
     function renderTracks() {
       const list = document.getElementById('trackList');
       if (!tracks.length) {
-        list.innerHTML = '<div class="empty">Belum ada lagu. Login lalu tekan + Upload untuk menambahkan MP3.</div>';
+        list.innerHTML = activePlaylistId
+          ? '<div class="empty">Playlist ini masih kosong. Buka "Semua Lagu" lalu tekan ＋ untuk menambah lagu.</div>'
+          : '<div class="empty">Belum ada lagu. Login lalu tekan + Upload untuk menambahkan MP3.</div>';
         return;
       }
       list.innerHTML = tracks.map((t, i) => `
@@ -349,7 +472,9 @@
           </div>
           <div class="track-dur">${fmtTime(t.duration_sec)}</div>
           <button class="icon-btn dl-btn" title="Download Offline" onclick="downloadTrack(event, ${i})">⬇</button>
-          ${token ? `<button class="icon-btn del-btn" title="Hapus" onclick="deleteTrack(event, '${t.id}', '${esc(t.title).replace(/'/g, "\\'")}')">🗑</button>` : ''}
+          ${token && !activePlaylistId ? `<button class="icon-btn pl-add-btn" title="Tambah ke Playlist" onclick="openPlModal(event, '${t.id}')">＋</button>` : ''}
+          ${token && activePlaylistId ? `<button class="icon-btn del-btn" title="Keluarkan dari Playlist" onclick="removeTrackFromPlaylist(event, '${t.id}')">−</button>` : ''}
+          ${token && !activePlaylistId ? `<button class="icon-btn del-btn" title="Hapus Lagu" onclick="deleteTrack(event, '${t.id}', '${esc(t.title).replace(/'/g, "\\'")}')">🗑</button>` : ''}
         </div>
       `).join('');
     }
@@ -387,6 +512,7 @@
 
     let searchTimer;
     document.getElementById('searchInput').addEventListener('input', e => {
+      if (activePlaylistId) { activePlaylistId = ''; renderPlaylists(); }
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => loadTracks(e.target.value.trim()), 250);
     });
@@ -423,6 +549,7 @@
     });
 
     checkAuth();
+    loadPlaylists();
     loadTracks();
   </script>
 </body>
