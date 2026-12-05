@@ -50,6 +50,9 @@ func main() {
 	mux.HandleFunc("GET /api/tracks", trackHandler.List)
 	mux.HandleFunc("GET /api/tracks/{id}/stream", trackHandler.Stream)
 
+	// Web UI Pemutar Musik
+	mux.Handle("GET /", http.FileServer(http.Dir("web")))
+
 	addr := fmt.Sprintf("%s:%s", cfg.ServerHost, cfg.ServerPort)
 	log.Printf("Wanzify Server berjalan di http://%s", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil {
