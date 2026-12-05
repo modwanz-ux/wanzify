@@ -25,13 +25,19 @@ func main() {
 	}
 	defer db.Close()
 
+	handlers.InitTrackOwnershipSchema(db)
 	if err := handlers.InitPlaylistSchema(db); err != nil {
 		log.Fatalf("Gagal migrasi tabel playlist: %v", err)
+	}
+	if err := handlers.InitLyricsSchema(db); err != nil {
+		log.Fatalf("Gagal migrasi tabel lirik: %v", err)
 	}
 
 	authHandler := &handlers.AuthHandler{DB: db, Cfg: cfg}
 	trackHandler := &handlers.TrackHandler{DB: db, Cfg: cfg}
 	playlistHandler := &handlers.PlaylistHandler{DB: db}
+	lyricsHandler := &handlers.LyricsHandler{DB: db}
+	profileHandler := &handlers.ProfileHandler{Cfg: cfg}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
@@ -45,17 +51,25 @@ func main() {
 		})
 	})
 
-	// Endpoint Autentikasi
+	// Endpoint Autentikasi & Avatar Profil
 	mux.HandleFunc("POST /api/auth/register", authHandler.Register)
 	mux.HandleFunc("POST /api/auth/login", authHandler.Login)
 	mux.HandleFunc("GET /api/auth/me", auth.RequireAuth(cfg.JWTSecret, authHandler.Me))
+	mux.HandleFunc("POST /api/users/me/avatar", auth.RequireAuth(cfg.JWTSecret, profileHandler.UploadAvatar))
+	mux.HandleFunc("DELETE /api/users/me/avatar", auth.RequireAuth(cfg.JWTSecret, profileHandler.DeleteAvatar))
+	mux.HandleFunc("GET /api/users/{username}/avatar", profileHandler.GetAvatar)
 
-	// Endpoint Lagu
+	// Endpoint Lagu, Metadata, Foto Penyanyi & Lirik
 	mux.HandleFunc("POST /api/tracks/upload", auth.RequireAuth(cfg.JWTSecret, trackHandler.Upload))
 	mux.HandleFunc("GET /api/tracks", trackHandler.List)
+	mux.HandleFunc("PUT /api/tracks/{id}", auth.RequireAuth(cfg.JWTSecret, trackHandler.Update))
 	mux.HandleFunc("GET /api/tracks/{id}/stream", trackHandler.Stream)
 	mux.HandleFunc("GET /api/tracks/{id}/cover", trackHandler.Cover)
+	mux.HandleFunc("GET /api/tracks/{id}/artist-photo", trackHandler.ArtistPhoto)
+	mux.HandleFunc("GET /api/artists/photo", trackHandler.SearchArtistPhoto)
 	mux.HandleFunc("DELETE /api/tracks/{id}", auth.RequireAuth(cfg.JWTSecret, trackHandler.Delete))
+	mux.HandleFunc("GET /api/tracks/{id}/lyrics", lyricsHandler.Get)
+	mux.HandleFunc("PUT /api/tracks/{id}/lyrics", auth.RequireAuth(cfg.JWTSecret, lyricsHandler.SaveManual))
 
 	// Endpoint Playlist
 	mux.HandleFunc("GET /api/playlists", playlistHandler.List)

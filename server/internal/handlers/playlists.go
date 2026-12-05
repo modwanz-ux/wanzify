@@ -22,6 +22,7 @@ func InitPlaylistSchema(db *sql.DB) error {
 	CREATE TABLE IF NOT EXISTS playlists (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
+		owner TEXT DEFAULT '',
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
 	CREATE TABLE IF NOT EXISTS playlist_tracks (
@@ -30,18 +31,28 @@ func InitPlaylistSchema(db *sql.DB) error {
 		added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY (playlist_id, track_id)
 	);`
-	_, err := db.Exec(schema)
-	return err
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	_, _ = db.Exec(`ALTER TABLE playlists ADD COLUMN owner TEXT DEFAULT ''`)
+	return nil
 }
 
 func (h *PlaylistHandler) List(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	owner := getUsernameFromToken(r)
+	if owner == "" {
+		json.NewEncoder(w).Encode([]Playlist{})
+		return
+	}
+
 	rows, err := h.DB.Query(`
 		SELECT p.id, p.name, COUNT(pt.track_id) AS track_count
 		FROM playlists p
 		LEFT JOIN playlist_tracks pt ON p.id = pt.playlist_id
+		WHERE p.owner = ?
 		GROUP BY p.id
-		ORDER BY p.created_at DESC`)
+		ORDER BY p.created_at DESC`, owner)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "gagal memuat playlist"})
@@ -61,6 +72,7 @@ func (h *PlaylistHandler) List(w http.ResponseWriter, r *http.Request) {
 
 func (h *PlaylistHandler) Create(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	owner := getUsernameFromToken(r)
 	var req struct {
 		Name string `json:"name"`
 	}
@@ -72,7 +84,7 @@ func (h *PlaylistHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	id := generateID()
 	name := strings.TrimSpace(req.Name)
-	if _, err := h.DB.Exec("INSERT INTO playlists (id, name) VALUES (?, ?)", id, name); err != nil {
+	if _, err := h.DB.Exec("INSERT INTO playlists (id, name, owner) VALUES (?, ?, ?)", id, name, owner); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "gagal membuat playlist"})
 		return
@@ -85,18 +97,20 @@ func (h *PlaylistHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *PlaylistHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	id := r.PathValue("id")
-	_, _ = h.DB.Exec("DELETE FROM playlist_tracks WHERE playlist_id = ?", id)
-	res, err := h.DB.Exec("DELETE FROM playlists WHERE id = ?", id)
+	owner := getUsernameFromToken(r)
+
+	res, err := h.DB.Exec("DELETE FROM playlists WHERE id = ? AND owner = ?", id, owner)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "gagal menghapus playlist"})
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{"error": "playlist tidak ditemukan"})
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]string{"error": "playlist tidak ditemukan atau bukan milik akun ini"})
 		return
 	}
+	_, _ = h.DB.Exec("DELETE FROM playlist_tracks WHERE playlist_id = ?", id)
 	json.NewEncoder(w).Encode(map[string]string{"message": "playlist dihapus", "id": id})
 }
 
@@ -104,7 +118,7 @@ func (h *PlaylistHandler) GetTracks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	id := r.PathValue("id")
 	rows, err := h.DB.Query(`
-		SELECT t.id, t.title, t.artist, t.album, t.duration_sec, t.volume_id, t.file_size, t.mime_type
+		SELECT t.id, t.title, t.artist, t.album, t.duration_sec, t.volume_id, t.file_size, t.mime_type, COALESCE(t.uploaded_by, '')
 		FROM tracks t
 		JOIN playlist_tracks pt ON t.id = pt.track_id
 		WHERE pt.playlist_id = ?
@@ -119,7 +133,7 @@ func (h *PlaylistHandler) GetTracks(w http.ResponseWriter, r *http.Request) {
 	tracks := []Track{}
 	for rows.Next() {
 		var t Track
-		if err := rows.Scan(&t.ID, &t.Title, &t.Artist, &t.Album, &t.DurationSec, &t.VolumeID, &t.FileSize, &t.MimeType); err == nil {
+		if err := rows.Scan(&t.ID, &t.Title, &t.Artist, &t.Album, &t.DurationSec, &t.VolumeID, &t.FileSize, &t.MimeType, &t.UploadedBy); err == nil {
 			tracks = append(tracks, t)
 		}
 	}
@@ -129,6 +143,15 @@ func (h *PlaylistHandler) GetTracks(w http.ResponseWriter, r *http.Request) {
 func (h *PlaylistHandler) AddTrack(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	playlistID := r.PathValue("id")
+	owner := getUsernameFromToken(r)
+
+	var plOwner string
+	if err := h.DB.QueryRow("SELECT owner FROM playlists WHERE id = ?", playlistID).Scan(&plOwner); err != nil || plOwner != owner {
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]string{"error": "tidak diizinkan mengubah playlist ini"})
+		return
+	}
+
 	var req struct {
 		TrackID string `json:"track_id"`
 	}
@@ -152,6 +175,15 @@ func (h *PlaylistHandler) RemoveTrack(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	playlistID := r.PathValue("id")
 	trackID := r.PathValue("trackId")
+	owner := getUsernameFromToken(r)
+
+	var plOwner string
+	if err := h.DB.QueryRow("SELECT owner FROM playlists WHERE id = ?", playlistID).Scan(&plOwner); err != nil || plOwner != owner {
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]string{"error": "tidak diizinkan mengubah playlist ini"})
+		return
+	}
+
 	_, err := h.DB.Exec("DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?", playlistID, trackID)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
