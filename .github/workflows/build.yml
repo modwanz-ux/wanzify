@@ -1,38 +1,22 @@
-name: Build WANZIFY Next-Gen Android APK
+name: Build WANZIFY MUSIC Android APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
-  build:
+  build-apk:
+    name: Build Debug APK & Run Unit Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+
     steps:
-      - name: Checkout kode
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Deteksi dan ekstrak ZIP proyek secara otomatis
-        shell: bash
-        run: |
-          if [ ! -f "settings.gradle" ] && [ ! -f "settings.gradle.kts" ]; then
-            ZIP_FILE=$(ls -t *.zip 2>/dev/null | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              echo "Mengekstrak arsip: $ZIP_FILE"
-              unzip -o "$ZIP_FILE"
-            fi
-          fi
-          SETTINGS_PATH=$(find . -maxdepth 4 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) | head -n 1 || true)
-          if [ -z "$SETTINGS_PATH" ]; then
-            echo "## Error: File settings.gradle tidak ditemukan" >> "$GITHUB_STEP_SUMMARY"
-            ls -la >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          PROJECT_DIR=$(dirname "$SETTINGS_PATH")
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Folder proyek Gradle ditemukan di: $PROJECT_DIR"
-
-      - name: Setup JDK 17
+      - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -42,26 +26,34 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-          cache-disabled: true
+
+      - name: Validate Project Files
+        run: |
+          test -f settings.gradle.kts
+          test -f build.gradle.kts
+          test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
+
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Debug APK
-        shell: bash
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          set -o pipefail
-          if ! gradle assembleDebug --no-daemon 2>&1 | tee build.log; then
-            echo "## Build WANZIFY Next-Gen Gagal" >> "$GITHUB_STEP_SUMMARY"
-            echo '```text' >> "$GITHUB_STEP_SUMMARY"
-            grep -E "(^e: |error:|FAILURE:|What went wrong)" -A 3 build.log | head -n 80 >> "$GITHUB_STEP_SUMMARY" || true
-            echo "---" >> "$GITHUB_STEP_SUMMARY"
-            tail -n 60 build.log >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
+        run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK
+      - name: Print Build Diagnostics on Failure
+        if: failure()
+        run: |
+          echo "=== Gradle Build Failed ==="
+          find app/build/reports -type f -maxdepth 4 2>/dev/null || true
+
+      - name: Verify APK Output
+        run: |
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WANZIFY-NextGen-Debug-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          name: WANZIFY-MUSIC-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 30
