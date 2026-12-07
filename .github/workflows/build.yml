@@ -17,7 +17,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Extract Latest ZIP & Apply Kotlin Fixes
+      - name: Extract Latest ZIP & Verify Version
         id: locate
         run: |
           LATEST_ZIP=""
@@ -38,50 +38,16 @@ jobs:
           fi
 
           if [ -f "WANZIFY-MUSIC/settings.gradle.kts" ]; then
-            PROJ_DIR="WANZIFY-MUSIC"
+            echo "dir=WANZIFY-MUSIC" >> "$GITHUB_OUTPUT"
+            grep -E "versionCode|versionName" WANZIFY-MUSIC/app/build.gradle.kts || true
           elif [ -f "settings.gradle.kts" ]; then
-            PROJ_DIR="."
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            grep -E "versionCode|versionName" app/build.gradle.kts || true
           else
             echo "ERROR: File proyek Android tidak ditemukan!"
             ls -la
             exit 1
           fi
-
-          echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
-          grep -E "versionCode|versionName" "$PROJ_DIR/app/build.gradle.kts" || true
-
-          python3 - "$PROJ_DIR" << 'PYEOF'
-          import os, sys
-
-          root = sys.argv[1]
-
-          # 1. Perbaiki tipe return lambda executePlay di MusicPlayerController.kt
-          mpc = os.path.join(root, "app/src/main/java/com/wanzify/music/player/MusicPlayerController.kt")
-          if os.path.exists(mpc):
-              txt = open(mpc, "r", encoding="utf-8").read()
-              txt = txt.replace("val executePlay = {", "val executePlay: () -> Unit = {")
-              txt = txt.replace(
-                  "ctrl.play()\n            }\n        }",
-                  "ctrl.play()\n            }\n            Unit\n        }"
-              )
-              open(mpc, "w", encoding="utf-8").write(txt)
-              print("Patched MusicPlayerController.kt")
-
-          # 2. Tambahkan tipe eksplisit pada parseFlexibleList di WanzifyRepository.kt
-          repo = os.path.join(root, "app/src/main/java/com/wanzify/music/data/repository/WanzifyRepository.kt")
-          if os.path.exists(repo):
-              txt = open(repo, "r", encoding="utf-8").read()
-              replacements = [
-                  ('parseFlexibleList(res.body(), "playlists", "data")', 'parseFlexibleList<ServerPlaylist>(res.body(), "playlists", "data")'),
-                  ('parseFlexibleList(res.body(), "tracks", "data")', 'parseFlexibleList<Track>(res.body(), "tracks", "data")'),
-                  ('parseFlexibleList(res.body(), "payments", "requests", "data")', 'parseFlexibleList<AdminPaymentItem>(res.body(), "payments", "requests", "data")'),
-                  ('parseFlexibleList(res.body(), "users", "premium_users", "data")', 'parseFlexibleList<PublicUser>(res.body(), "users", "premium_users", "data")'),
-              ]
-              for old, new in replacements:
-                  txt = txt.replace(old, new)
-              open(repo, "w", encoding="utf-8").write(txt)
-              print("Patched WanzifyRepository.kt")
-          PYEOF
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
