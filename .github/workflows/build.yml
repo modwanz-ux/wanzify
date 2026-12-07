@@ -1,4 +1,4 @@
-name: Build WANZIFY Native Android APK
+name: Build WANZIFY Next-Gen Android APK
 
 on:
   push:
@@ -14,8 +14,8 @@ jobs:
 
       - name: Ekstrak ZIP jika diunggah sebagai arsip
         run: |
-          if [ -f "wanzify-native-android.zip" ]; then
-            unzip -o wanzify-native-android.zip
+          if [ -f "wanzify-nextgen-android.zip" ]; then
+            unzip -o wanzify-nextgen-android.zip
           fi
 
       - name: Setup JDK 17
@@ -35,7 +35,7 @@ jobs:
         run: |
           set -o pipefail
           if ! gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log; then
-            echo "## Build WANZIFY Gagal" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Build WANZIFY Next-Gen Gagal" >> "$GITHUB_STEP_SUMMARY"
             echo '```text' >> "$GITHUB_STEP_SUMMARY"
             tail -n 120 build.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -45,6 +45,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: WANZIFY-Native-Debug-APK
+          name: WANZIFY-NextGen-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
