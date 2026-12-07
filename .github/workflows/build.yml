@@ -1,4 +1,4 @@
-name: Build Native Android APK
+name: Build WANZIFY Native Android APK
 
 on:
   push:
@@ -14,8 +14,8 @@ jobs:
 
       - name: Ekstrak ZIP jika diunggah sebagai arsip
         run: |
-          if [ -f "native-client-android.zip" ]; then
-            unzip -o native-client-android.zip
+          if [ -f "wanzify-native-android.zip" ]; then
+            unzip -o wanzify-native-android.zip
           fi
 
       - name: Setup JDK 17
@@ -33,9 +33,9 @@ jobs:
       - name: Build Debug APK
         run: |
           if ! gradle assembleDebug --no-daemon 2>&1 | tee build.log; then
-            echo "## Build Gagal" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Build WANZIFY Gagal" >> "$GITHUB_STEP_SUMMARY"
             echo '```text' >> "$GITHUB_STEP_SUMMARY"
-            tail -n 80 build.log >> "$GITHUB_STEP_SUMMARY"
+            tail -n 100 build.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -43,5 +43,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NativeClient-Debug-APK
+          name: WANZIFY-Native-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
