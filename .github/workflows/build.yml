@@ -38,16 +38,29 @@ jobs:
           fi
 
           if [ -f "WANZIFY-MUSIC/settings.gradle.kts" ]; then
-            echo "dir=WANZIFY-MUSIC" >> "$GITHUB_OUTPUT"
-            grep -E "versionCode|versionName" WANZIFY-MUSIC/app/build.gradle.kts || true
+            PROJ_DIR="WANZIFY-MUSIC"
           elif [ -f "settings.gradle.kts" ]; then
-            echo "dir=." >> "$GITHUB_OUTPUT"
-            grep -E "versionCode|versionName" app/build.gradle.kts || true
+            PROJ_DIR="."
           else
             echo "ERROR: File proyek Android tidak ditemukan!"
             ls -la
             exit 1
           fi
+
+          python3 - "$PROJ_DIR/app/src/main/java/com/wanzify/music/ui/viewmodel/MainViewModel.kt" << 'PYEOF'
+          import os, sys
+          p = sys.argv[1]
+          if os.path.exists(p):
+              txt = open(p, "r", encoding="utf-8").read()
+              txt = txt.replace(
+                  'toastMessage = "Lagu "${track.title}" berhasil dihapus"',
+                  'toastMessage = "Lagu \\"${track.title}\\" berhasil dihapus"'
+              )
+              open(p, "w", encoding="utf-8").write(txt)
+          PYEOF
+
+          echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+          grep -E "versionCode|versionName" "$PROJ_DIR/app/build.gradle.kts" || true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
