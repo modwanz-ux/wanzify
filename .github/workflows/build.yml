@@ -31,11 +31,13 @@ jobs:
           cache-disabled: true
 
       - name: Build Debug APK
+        shell: bash
         run: |
-          if ! gradle assembleDebug --no-daemon 2>&1 | tee build.log; then
+          set -o pipefail
+          if ! gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log; then
             echo "## Build WANZIFY Gagal" >> "$GITHUB_STEP_SUMMARY"
             echo '```text' >> "$GITHUB_STEP_SUMMARY"
-            tail -n 100 build.log >> "$GITHUB_STEP_SUMMARY"
+            tail -n 120 build.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -45,3 +47,4 @@ jobs:
         with:
           name: WANZIFY-Native-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
