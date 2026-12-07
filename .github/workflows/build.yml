@@ -1,48 +1,45 @@
-name: Build WANZIFY MUSIC APK
+name: Build WANZIFY MUSIC Android APK
 
 on:
   push:
     branches:
       - main
-      - master
   workflow_dispatch:
 
 jobs:
-  build:
+  build-apk:
+    name: Build Debug APK & Run Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Normalize project root
-        run: test -f settings.gradle.kts || (cp -r WANZIFY-MUSIC/. . && rm -rf WANZIFY-MUSIC)
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 17
+          java-version: '17'
+          distribution: 'temurin'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Set up Gradle
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
+          gradle-version: '8.9'
 
-      - name: Run unit tests
-        run: gradle testDebugUnitTest --no-daemon --stacktrace
+      - name: Generate Gradle Wrapper & Grant Permissions
+        run: |
+          gradle wrapper --gradle-version 8.9 --distribution-type bin
+          chmod +x gradlew
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Run Unit Tests
+        run: ./gradlew testDebugUnitTest --stacktrace
 
-      - name: Upload APK artifact
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: WANZIFY-MUSIC-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 30
