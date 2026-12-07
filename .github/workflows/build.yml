@@ -27,26 +27,39 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Validate Project Files
+      - name: Locate Android Project Root
+        id: locate
         run: |
-          test -f settings.gradle.kts
-          test -f build.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
+          if [ -f "settings.gradle.kts" ]; then
+            echo "project_dir=." >> $GITHUB_OUTPUT
+          elif [ -f "WANZIFY-MUSIC/settings.gradle.kts" ]; then
+            echo "project_dir=WANZIFY-MUSIC" >> $GITHUB_OUTPUT
+          else
+            FOUND=$(find . -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
+            if [ -z "$FOUND" ]; then
+              echo "ERROR: settings.gradle.kts tidak ditemukan di repository!"
+              exit 1
+            fi
+            echo "project_dir=$(dirname "$FOUND")" >> $GITHUB_OUTPUT
+          fi
 
       - name: Run Unit Tests
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: gradle testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Print Build Diagnostics on Failure
         if: failure()
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           echo "=== Gradle Build Failed ==="
           find app/build/reports -type f -maxdepth 4 2>/dev/null || true
 
       - name: Verify APK Output
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
@@ -54,6 +67,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: WANZIFY-MUSIC-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
