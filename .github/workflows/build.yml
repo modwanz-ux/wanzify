@@ -25,7 +25,6 @@ jobs:
           SETTINGS_PATH=$(find . -maxdepth 4 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) | head -n 1 || true)
           if [ -z "$SETTINGS_PATH" ]; then
             echo "## Error: File settings.gradle tidak ditemukan" >> "$GITHUB_STEP_SUMMARY"
-            echo "Isi root repositori:" >> "$GITHUB_STEP_SUMMARY"
             ls -la >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -50,10 +49,12 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -o pipefail
-          if ! gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log; then
+          if ! gradle assembleDebug --no-daemon 2>&1 | tee build.log; then
             echo "## Build WANZIFY Next-Gen Gagal" >> "$GITHUB_STEP_SUMMARY"
             echo '```text' >> "$GITHUB_STEP_SUMMARY"
-            tail -n 120 build.log >> "$GITHUB_STEP_SUMMARY"
+            grep -E "(^e: |error:|FAILURE:|What went wrong)" -A 3 build.log | head -n 80 >> "$GITHUB_STEP_SUMMARY" || true
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+            tail -n 60 build.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
