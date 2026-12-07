@@ -14,32 +14,39 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Extract ZIP & Locate Android Project Directory
+      - name: Extract Latest ZIP & Verify Version
         id: locate
         run: |
-          if [ -f "WANZIFY-MUSIC.zip" ]; then
-            echo "Mengekstrak WANZIFY-MUSIC.zip..."
-            unzip -q -o WANZIFY-MUSIC.zip || python3 -m zipfile -e WANZIFY-MUSIC.zip .
+          LATEST_ZIP=""
+          LATEST_TS=0
+          for f in WANZIFY-MUSIC*.zip; do
+            [ -f "$f" ] || continue
+            TS=$(git log -1 --format=%ct -- "$f" 2>/dev/null || echo 0)
+            if [ "$TS" -ge "$LATEST_TS" ]; then
+              LATEST_TS=$TS
+              LATEST_ZIP="$f"
+            fi
+          done
+
+          if [ -n "$LATEST_ZIP" ]; then
+            echo "Mengekstrak ZIP terbaru: $LATEST_ZIP"
+            rm -rf WANZIFY-MUSIC
+            unzip -q -o "$LATEST_ZIP" || python3 -m zipfile -e "$LATEST_ZIP" .
           fi
 
-          if [ -f "settings.gradle.kts" ]; then
-            echo "dir=." >> "$GITHUB_OUTPUT"
-            echo "Ditemukan settings.gradle.kts di root repository."
-          elif [ -f "WANZIFY-MUSIC/settings.gradle.kts" ]; then
+          if [ -f "WANZIFY-MUSIC/settings.gradle.kts" ]; then
             echo "dir=WANZIFY-MUSIC" >> "$GITHUB_OUTPUT"
-            echo "Ditemukan settings.gradle.kts di folder WANZIFY-MUSIC/."
+            grep -E "versionCode|versionName" WANZIFY-MUSIC/app/build.gradle.kts || true
+          elif [ -f "settings.gradle.kts" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            grep -E "versionCode|versionName" app/build.gradle.kts || true
           else
-            FOUND=$(find . -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
-            if [ -n "$FOUND" ]; then
-              DIR=$(dirname "$FOUND")
-              echo "dir=$DIR" >> "$GITHUB_OUTPUT"
-              echo "Ditemukan settings.gradle.kts di $DIR."
-            else
-              echo "ERROR: File proyek Android (settings.gradle.kts & folder app/) tidak ditemukan di repository!"
-              ls -la
-              exit 1
-            fi
+            echo "ERROR: File proyek Android tidak ditemukan!"
+            ls -la
+            exit 1
           fi
 
       - name: Set up JDK 17
