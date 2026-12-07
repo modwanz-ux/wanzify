@@ -15,9 +15,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate Android Project Directory
+      - name: Extract ZIP & Locate Android Project Directory
         id: locate
         run: |
+          if [ -f "WANZIFY-MUSIC.zip" ]; then
+            echo "Mengekstrak WANZIFY-MUSIC.zip..."
+            unzip -q -o WANZIFY-MUSIC.zip || python3 -m zipfile -e WANZIFY-MUSIC.zip .
+          fi
+
           if [ -f "settings.gradle.kts" ]; then
             echo "dir=." >> "$GITHUB_OUTPUT"
             echo "Ditemukan settings.gradle.kts di root repository."
@@ -32,7 +37,6 @@ jobs:
               echo "Ditemukan settings.gradle.kts di $DIR."
             else
               echo "ERROR: File proyek Android (settings.gradle.kts & folder app/) tidak ditemukan di repository!"
-              echo "Pastikan seluruh isi folder WANZIFY-MUSIC sudah di-upload ke branch main."
               ls -la
               exit 1
             fi
