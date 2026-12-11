@@ -61,6 +61,7 @@ func main() {
 
 	// Endpoint Lagu, Metadata, Foto Penyanyi & Lirik
 	mux.HandleFunc("POST /api/tracks/upload", auth.RequireAuth(cfg.JWTSecret, trackHandler.Upload))
+	mux.HandleFunc("POST /api/tracks/import-youtube", auth.RequireAuth(cfg.JWTSecret, trackHandler.ImportYouTube))
 	mux.HandleFunc("GET /api/tracks", trackHandler.List)
 	mux.HandleFunc("PUT /api/tracks/{id}", auth.RequireAuth(cfg.JWTSecret, trackHandler.Update))
 	mux.HandleFunc("GET /api/tracks/{id}/stream", trackHandler.Stream)
