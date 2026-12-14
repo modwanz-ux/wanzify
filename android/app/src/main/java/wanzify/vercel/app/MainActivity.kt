@@ -8,13 +8,18 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -26,6 +31,7 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootContainer: FrameLayout
     private lateinit var webView: BackgroundWebView
     private var cutoutVarsJs: String = ""
 
@@ -41,145 +47,156 @@ class MainActivity : AppCompatActivity() {
                 window.addEventListener('freeze', block, true);
             } catch (e) {}
 
-            if (window.__wanzifyBridgeInstalled) return;
-            window.__wanzifyBridgeInstalled = true;
-            window.__wanzifyMediaHandlers = {};
-            window.__wanzifyLastState = 'none';
+            try {
+                if (window.__wanzifyBridgeInstalled) return;
+                window.__wanzifyBridgeInstalled = true;
+                window.__wanzifyMediaHandlers = {};
+                window.__wanzifyLastState = 'none';
 
-            function sendMeta(meta) {
-                if (!meta || !window.WanzifyNative) return;
-                try {
-                    var art = '';
-                    if (meta.artwork && meta.artwork.length > 0) {
-                        art = meta.artwork[meta.artwork.length - 1].src || meta.artwork[0].src || '';
-                    }
-                    window.WanzifyNative.updateMetadata(
-                        String(meta.title || 'WANZIFY'),
-                        String(meta.artist || 'WANZIFY'),
-                        String(meta.album || 'WANZIFY'),
-                        String(art)
-                    );
-                } catch (e) {}
-            }
-
-            function sendState(state) {
-                window.__wanzifyLastState = state || 'none';
-                if (!window.WanzifyNative) return;
-                try {
-                    window.WanzifyNative.updatePlaybackState(String(state || 'none'));
-                } catch (e) {}
-            }
-
-            function sendPos(pos) {
-                if (!pos || !window.WanzifyNative) return;
-                try {
-                    var dur = Number(pos.duration) || 0;
-                    var cur = Number(pos.position) || 0;
-                    var rate = Number(pos.playbackRate) || 1;
-                    window.WanzifyNative.updatePosition(cur * 1000, dur * 1000, rate);
-                } catch (e) {}
-            }
-
-            if (typeof window.MediaMetadata === 'undefined') {
-                window.MediaMetadata = function(init) {
-                    this.title = (init && init.title) || '';
-                    this.artist = (init && init.artist) || '';
-                    this.album = (init && init.album) || '';
-                    this.artwork = (init && init.artwork) || [];
-                };
-            }
-
-            var ms = navigator.mediaSession;
-            if (!ms) {
-                var _meta = null;
-                var _state = 'none';
-                var polyfill = {
-                    get metadata() { return _meta; },
-                    set metadata(v) { _meta = v; sendMeta(v); },
-                    get playbackState() { return _state; },
-                    set playbackState(v) { _state = v; sendState(v); },
-                    setActionHandler: function(action, handler) {
-                        window.__wanzifyMediaHandlers[action] = handler;
-                    },
-                    setPositionState: function(pos) {
-                        sendPos(pos);
-                    }
-                };
-                try {
-                    Object.defineProperty(navigator, 'mediaSession', {
-                        get: function() { return polyfill; },
-                        configurable: true
-                    });
-                } catch (e) {}
-            } else {
-                var origSetAction = ms.setActionHandler ? ms.setActionHandler.bind(ms) : null;
-                ms.setActionHandler = function(action, handler) {
-                    window.__wanzifyMediaHandlers[action] = handler;
-                    if (origSetAction) {
-                        try { origSetAction(action, handler); } catch (e) {}
-                    }
-                };
-
-                var origSetPos = ms.setPositionState ? ms.setPositionState.bind(ms) : null;
-                ms.setPositionState = function(pos) {
-                    sendPos(pos);
-                    if (origSetPos) {
-                        try { origSetPos(pos); } catch (e) {}
-                    }
-                };
-
-                var proto = Object.getPrototypeOf(ms);
-                var metaDesc = Object.getOwnPropertyDescriptor(proto, 'metadata');
-                if (metaDesc && metaDesc.set) {
-                    Object.defineProperty(ms, 'metadata', {
-                        configurable: true,
-                        get: function() { return metaDesc.get ? metaDesc.get.call(ms) : null; },
-                        set: function(v) {
-                            metaDesc.set.call(ms, v);
-                            sendMeta(v);
+                function sendMeta(meta) {
+                    if (!meta || !window.WanzifyNative) return;
+                    try {
+                        var art = '';
+                        if (meta.artwork && meta.artwork.length > 0) {
+                            art = meta.artwork[meta.artwork.length - 1].src || meta.artwork[0].src || '';
                         }
-                    });
-                }
-
-                var stateDesc = Object.getOwnPropertyDescriptor(proto, 'playbackState');
-                if (stateDesc && stateDesc.set) {
-                    Object.defineProperty(ms, 'playbackState', {
-                        configurable: true,
-                        get: function() { return stateDesc.get ? stateDesc.get.call(ms) : window.__wanzifyLastState; },
-                        set: function(v) {
-                            stateDesc.set.call(ms, v);
-                            sendState(v);
-                        }
-                    });
-                }
-
-                if (ms.metadata) sendMeta(ms.metadata);
-                if (ms.playbackState) sendState(ms.playbackState);
-            }
-
-            window.__wanzifyNativeAction = function(action, value) {
-                var h = window.__wanzifyMediaHandlers || {};
-                try {
-                    if (action === 'play') {
-                        if (typeof h.play === 'function') h.play();
-                    } else if (action === 'pause') {
-                        if (typeof h.pause === 'function') h.pause();
-                    } else if (action === 'nexttrack') {
-                        if (typeof h.nexttrack === 'function') h.nexttrack();
-                    } else if (action === 'previoustrack') {
-                        if (typeof h.previoustrack === 'function') h.previoustrack();
-                    } else if (action === 'seekto') {
-                        var sec = (Number(value) || 0) / 1000;
-                        if (typeof h.seekto === 'function') h.seekto({ seekTime: sec, fastSeek: false });
-                    } else if (action === 'togglelike') {
-                        var likeBtn = document.querySelector(
-                            'button[aria-label*="like" i], button[aria-label*="unlike" i], button[aria-label*="favorite" i], button[title*="like" i]'
+                        window.WanzifyNative.updateMetadata(
+                            String(meta.title || 'WANZIFY'),
+                            String(meta.artist || 'WANZIFY'),
+                            String(meta.album || 'WANZIFY'),
+                            String(art)
                         );
-                        if (likeBtn) likeBtn.click();
-                        window.dispatchEvent(new CustomEvent('wanzify-toggle-like'));
-                    }
-                } catch (e) {}
-            };
+                    } catch (e) {}
+                }
+
+                function sendState(state) {
+                    window.__wanzifyLastState = state || 'none';
+                    if (!window.WanzifyNative) return;
+                    try {
+                        window.WanzifyNative.updatePlaybackState(String(state || 'none'));
+                    } catch (e) {}
+                }
+
+                function sendPos(pos) {
+                    if (!pos || !window.WanzifyNative) return;
+                    try {
+                        var dur = Number(pos.duration) || 0;
+                        var cur = Number(pos.position) || 0;
+                        var rate = Number(pos.playbackRate) || 1;
+                        window.WanzifyNative.updatePosition(cur * 1000, dur * 1000, rate);
+                    } catch (e) {}
+                }
+
+                if (typeof window.MediaMetadata === 'undefined') {
+                    window.MediaMetadata = function(init) {
+                        this.title = (init && init.title) || '';
+                        this.artist = (init && init.artist) || '';
+                        this.album = (init && init.album) || '';
+                        this.artwork = (init && init.artwork) || [];
+                    };
+                }
+
+                var ms = navigator.mediaSession;
+                if (!ms) {
+                    var _meta = null;
+                    var _state = 'none';
+                    var polyfill = {
+                        get metadata() { return _meta; },
+                        set metadata(v) { _meta = v; sendMeta(v); },
+                        get playbackState() { return _state; },
+                        set playbackState(v) { _state = v; sendState(v); },
+                        setActionHandler: function(action, handler) {
+                            window.__wanzifyMediaHandlers[action] = handler;
+                        },
+                        setPositionState: function(pos) {
+                            sendPos(pos);
+                        }
+                    };
+                    try {
+                        Object.defineProperty(navigator, 'mediaSession', {
+                            get: function() { return polyfill; },
+                            configurable: true
+                        });
+                    } catch (e) {}
+                } else {
+                    try {
+                        var origSetAction = ms.setActionHandler ? ms.setActionHandler.bind(ms) : null;
+                        ms.setActionHandler = function(action, handler) {
+                            window.__wanzifyMediaHandlers[action] = handler;
+                            if (origSetAction) {
+                                try { origSetAction(action, handler); } catch (e) {}
+                            }
+                        };
+                    } catch (e) {}
+
+                    try {
+                        var origSetPos = ms.setPositionState ? ms.setPositionState.bind(ms) : null;
+                        ms.setPositionState = function(pos) {
+                            sendPos(pos);
+                            if (origSetPos) {
+                                try { origSetPos(pos); } catch (e) {}
+                            }
+                        };
+                    } catch (e) {}
+
+                    try {
+                        var proto = Object.getPrototypeOf(ms);
+                        var metaDesc = Object.getOwnPropertyDescriptor(proto, 'metadata');
+                        if (metaDesc && metaDesc.set && metaDesc.configurable !== false) {
+                            Object.defineProperty(ms, 'metadata', {
+                                configurable: true,
+                                get: function() { return metaDesc.get ? metaDesc.get.call(ms) : null; },
+                                set: function(v) {
+                                    metaDesc.set.call(ms, v);
+                                    sendMeta(v);
+                                }
+                            });
+                        }
+                    } catch (e) {}
+
+                    try {
+                        var proto2 = Object.getPrototypeOf(ms);
+                        var stateDesc = Object.getOwnPropertyDescriptor(proto2, 'playbackState');
+                        if (stateDesc && stateDesc.set && stateDesc.configurable !== false) {
+                            Object.defineProperty(ms, 'playbackState', {
+                                configurable: true,
+                                get: function() { return stateDesc.get ? stateDesc.get.call(ms) : window.__wanzifyLastState; },
+                                set: function(v) {
+                                    stateDesc.set.call(ms, v);
+                                    sendState(v);
+                                }
+                            });
+                        }
+                    } catch (e) {}
+
+                    if (ms.metadata) sendMeta(ms.metadata);
+                    if (ms.playbackState) sendState(ms.playbackState);
+                }
+
+                window.__wanzifyNativeAction = function(action, value) {
+                    var h = window.__wanzifyMediaHandlers || {};
+                    try {
+                        if (action === 'play') {
+                            if (typeof h.play === 'function') h.play();
+                        } else if (action === 'pause') {
+                            if (typeof h.pause === 'function') h.pause();
+                        } else if (action === 'nexttrack') {
+                            if (typeof h.nexttrack === 'function') h.nexttrack();
+                        } else if (action === 'previoustrack') {
+                            if (typeof h.previoustrack === 'function') h.previoustrack();
+                        } else if (action === 'seekto') {
+                            var sec = (Number(value) || 0) / 1000;
+                            if (typeof h.seekto === 'function') h.seekto({ seekTime: sec, fastSeek: false });
+                        } else if (action === 'togglelike') {
+                            var likeBtn = document.querySelector(
+                                'button[aria-label*="like" i], button[aria-label*="unlike" i], button[aria-label*="favorite" i], button[title*="like" i]'
+                            );
+                            if (likeBtn) likeBtn.click();
+                            window.dispatchEvent(new CustomEvent('wanzify-toggle-like'));
+                        }
+                    } catch (e) {}
+                };
+            } catch (e) {}
         })();
     """.trimIndent()
 
@@ -229,7 +246,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -239,15 +256,37 @@ class MainActivity : AppCompatActivity() {
 
         webView = BackgroundWebView(this).apply {
             setBackgroundColor(Color.parseColor("#09090B"))
+            isFocusable = true
+            isFocusableInTouchMode = true
+            requestFocus(View.FOCUS_DOWN)
+
+            setOnTouchListener { v, event ->
+                if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_UP) {
+                    if (!v.hasFocus()) {
+                        v.requestFocus()
+                    }
+                }
+                false
+            }
+
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(false)
+                allowContentAccess = true
+                allowFileAccess = true
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
                 userAgentString = userAgentString.replace("; wv", "")
             }
+
+            // Bersihkan cache skrip lama agar selalu sinkron dengan versi web terbaru (LocalStorage tetap aman)
+            clearCache(true)
 
             addJavascriptInterface(WanzifyJsBridge(), "WanzifyNative")
 
@@ -256,6 +295,13 @@ class MainActivity : AppCompatActivity() {
 
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    return false
+                }
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     view?.evaluateJavascript(visibilityAndMediaBridgeJs, null)
@@ -284,7 +330,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        setContentView(webView)
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#09090B"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(
+                webView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
+        setContentView(rootContainer)
         setupCutoutInsetsObserver()
         webView.loadUrl(BuildConfig.APP_URL)
 
@@ -318,9 +379,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupCutoutInsetsObserver() {
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             val statusBarTopPx = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            val navBottomPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val imeBottomPx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val bottomMarginPx = maxOf(navBottomPx, imeBottomPx)
+
+            val lp = webView.layoutParams as FrameLayout.LayoutParams
+            if (lp.bottomMargin != bottomMarginPx) {
+                lp.bottomMargin = bottomMarginPx
+                webView.layoutParams = lp
+            }
+
             val cutout = insets.displayCutout
             val safeTopPx = maxOf(statusBarTopPx, cutout?.safeInsetTop ?: 0)
             val safeTopDp = safeTopPx / density
@@ -349,7 +420,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val finalSafeTop = maxOf(safeTopDp, islandTopDp + islandMinHeightDp + 4f)
+            val finalSafeTop = maxOf(safeTopDp, islandTopDp + islandMinHeightDp + 10f)
 
             cutoutVarsJs = String.format(
                 Locale.US,
@@ -372,7 +443,7 @@ class MainActivity : AppCompatActivity() {
             webView.evaluateJavascript(cutoutVarsJs, null)
             insets
         }
-        ViewCompat.requestApplyInsets(webView)
+        ViewCompat.requestApplyInsets(rootContainer)
     }
 
     private fun startBackgroundService() {
