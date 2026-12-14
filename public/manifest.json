@@ -1,0 +1,9 @@
+{
+  "name": "WANZIFY",
+  "short_name": "WANZIFY",
+  "description": "Streaming Musik WANZIFY",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b"
+}
