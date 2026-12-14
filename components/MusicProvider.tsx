@@ -688,11 +688,11 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     if (typeof window === 'undefined') return;
 
     if (currentTrack && isPlaying) {
-      document.title = `▶ ${currentTrack.title} · ${currentTrack.artist} — Sonara`;
+      document.title = `▶ ${currentTrack.title} · ${currentTrack.artist} — WANZIFY`;
     } else if (currentTrack) {
-      document.title = `${currentTrack.title} — Sonara`;
+      document.title = `${currentTrack.title} — WANZIFY`;
     } else {
-      document.title = 'Sonara — Spatial Music';
+      document.title = 'WANZIFY — Spatial Music';
     }
 
     if (isPlaying && settings.backgroundPlay && currentTrack) {
@@ -980,7 +980,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentTrack.title,
         artist: currentTrack.artist,
-        album: currentTrack.album?.name || 'Sonara Music',
+        album: currentTrack.album?.name || 'WANZIFY',
         artwork: currentTrack.thumbnail
           ? [
               { src: currentTrack.thumbnail, sizes: '256x256', type: 'image/jpeg' },
@@ -1365,12 +1365,12 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         // ignore
       }
     }
-    showToast('Preferences reset to Sonara defaults');
+    showToast('Preferences reset to WANZIFY defaults');
   }, [showToast]);
 
   const exportLibraryBackup = useCallback(() => {
     const payload = {
-      app: 'Sonara',
+      app: 'WANZIFY',
       version: 1,
       exportedAt: new Date().toISOString(),
       history,

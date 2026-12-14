@@ -342,7 +342,7 @@ export function SettingsView() {
     const a = document.createElement('a');
     const dateStamp = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = `sonara-backup-${dateStamp}.json`;
+    a.download = `wanzify-backup-${dateStamp}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -370,12 +370,12 @@ export function SettingsView() {
     settings.theme === 'dark'
       ? settings.pureBlack
         ? 'Pure Black AMOLED'
-        : 'Sonara Dark'
-      : 'Sonara Light';
+        : 'WANZIFY Dark'
+      : 'WANZIFY Light';
 
   return (
     <div className="space-y-6 pb-10 max-w-4xl mx-auto">
-      {/* Sonara Material 3 Settings Top Bar */}
+      {/* WANZIFY Material 3 Settings Top Bar */}
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div>
@@ -440,7 +440,7 @@ export function SettingsView() {
       {/* 1. APPEARANCE */}
       {showSection(
         'appearance',
-        'appearance theme dark light pure black amoled dynamic color accent palette sonara navigation bar dock style liquid glass default android player background blurred artwork gradient animated slider squiggly wavy slim corner radius swipe gesture expressive controls classic ambient aod clock bold minimal stacked shape squircle circle diamond'
+        'appearance theme dark light pure black amoled dynamic color accent palette wanzify navigation bar dock style liquid glass default android player background blurred artwork gradient animated slider squiggly wavy slim corner radius swipe gesture expressive controls classic ambient aod clock bold minimal stacked shape squircle circle diamond'
       ) && (
         <section className="space-y-2.5">
           <h2 className="px-1 text-[12px] font-bold uppercase tracking-wider text-[var(--m3-primary)]">
@@ -467,7 +467,7 @@ export function SettingsView() {
                 <div className="min-w-0">
                   <p className="text-[14.5px] font-semibold">Theme Mode</p>
                   <p className="text-[12.5px] opacity-60">
-                    Sonara Material 3 surface styling
+                    WANZIFY Material 3 surface styling
                   </p>
                 </div>
               </div>
@@ -1872,7 +1872,7 @@ export function SettingsView() {
               <PreferenceRow
                 icon={Upload}
                 title="Restore from Backup"
-                description="Import a previously exported Sonara JSON backup file"
+                description="Import a previously exported WANZIFY JSON backup file"
                 onClick={() => fileInputRef.current?.click()}
                 trailing={
                   <span className="px-3.5 py-1.5 rounded-full bg-black/[0.06] dark:bg-white/[0.08] text-[12px] font-semibold">
@@ -1912,7 +1912,7 @@ export function SettingsView() {
               title="Clear Listening History"
               description={
                 history.length > 0
-                  ? `Resets Sonara Speed Dial & Quick Picks (${history.length} plays)`
+                  ? `Resets WANZIFY Speed Dial & Quick Picks (${history.length} plays)`
                   : 'Listening history is already empty'
               }
               accentTint="#F43F5E"
@@ -2047,7 +2047,7 @@ export function SettingsView() {
       )}
 
       {/* 6. ABOUT */}
-      {showSection('about', 'about sonara version ytmusic-api vercel') && (
+      {showSection('about', 'about wanzify version ytmusic-api vercel') && (
         <section className="space-y-2.5">
           <h2 className="px-1 text-[12px] font-bold uppercase tracking-wider text-[var(--m3-primary)]">
             About
@@ -2064,9 +2064,9 @@ export function SettingsView() {
               <Info className="w-5 h-5" />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-[15px] font-bold">Sonara Music Client</p>
+              <p className="text-[15px] font-bold">WANZIFY Client</p>
               <p className="text-[12.5px] opacity-65 mt-0.5 leading-relaxed">
-                Powered by ytmusic-api · Sonara recommendation & queue engine · Dynamic Island Pro background player
+                Powered by ytmusic-api · WANZIFY recommendation & queue engine · Dynamic Island Pro background player
               </p>
             </div>
           </div>
