@@ -232,7 +232,7 @@ Seluruh pemanggilan ke `ytmusic-api` dan `LRCLIB` dijalankan pada **Next.js API 
 ### 1. Clone Repositori
 
 ```bash
-git clone https://github.com/sannnproject/WANZIFY-Music.git
+git clone https://github.com/sannnproject/WANZIFY.git
 ```
 
 ### 2. Pasang Dependensi
