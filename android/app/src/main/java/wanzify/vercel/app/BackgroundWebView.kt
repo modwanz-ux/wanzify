@@ -1,4 +1,4 @@
-package com.wanzify.msc
+package wanzify.vercel.app
 
 import android.content.Context
 import android.util.AttributeSet

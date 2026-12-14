@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.wanzify.msc"
+    namespace = "wanzify.vercel.app"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.wanzify.msc"
+        applicationId = "wanzify.vercel.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         buildConfigField("String", "APP_URL", "\"https://wanzify.vercel.app\"")
     }
 
@@ -40,4 +40,5 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.1")
+    implementation("androidx.media:media:1.7.0")
 }

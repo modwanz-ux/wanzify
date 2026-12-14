@@ -1,0 +1,99 @@
+name: Build WANZIFY Android APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - 'public/favicon.ico'
+      - 'public/wanzify-icon.ico'
+      - 'favicon.ico'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Android App Icons from favicon.ico
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - << 'PY'
+          import os
+          from PIL import Image, ImageDraw
+
+          candidates = [
+              "public/wanzify-icon.ico",
+              "public/favicon.ico",
+              "favicon.ico",
+              "app/favicon.ico",
+          ]
+          src_path = next((p for p in candidates if os.path.isfile(p)), None)
+
+          if src_path:
+              print(f"Using icon source: {src_path}")
+              img = Image.open(src_path).convert("RGBA")
+          else:
+              print("No favicon.ico found, generating fallback dark icon")
+              img = Image.new("RGBA", (512, 512), (9, 9, 11, 255))
+              draw = ImageDraw.Draw(img)
+              draw.ellipse((96, 96, 416, 416), fill=(139, 92, 246, 255))
+
+          res_root = "android/app/src/main/res"
+
+          # Adaptive icon foreground (432x432 dengan safe-zone tengah 288x288 agar tidak terpotong)
+          fg_dir = os.path.join(res_root, "drawable-nodpi")
+          os.makedirs(fg_dir, exist_ok=True)
+          fg_canvas = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
+          fg_logo = img.resize((288, 288), Image.Resampling.LANCZOS)
+          fg_canvas.paste(fg_logo, (72, 72), fg_logo)
+          fg_canvas.save(os.path.join(fg_dir, "ic_launcher_fg.png"))
+
+          # Legacy & round mipmaps
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          for folder, size in sizes.items():
+              out_dir = os.path.join(res_root, folder)
+              os.makedirs(out_dir, exist_ok=True)
+
+              bg = Image.new("RGBA", (size, size), (9, 9, 11, 255))
+              pad = max(2, int(size * 0.1))
+              inner = img.resize((size - pad * 2, size - pad * 2), Image.Resampling.LANCZOS)
+              bg.paste(inner, (pad, pad), inner)
+              bg.save(os.path.join(out_dir, "ic_launcher.png"))
+              bg.save(os.path.join(out_dir, "ic_launcher_round.png"))
+
+          print("Android icons generated successfully.")
+          PY
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload WANZIFY APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: WANZIFY-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
