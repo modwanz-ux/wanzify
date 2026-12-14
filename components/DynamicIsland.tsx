@@ -85,7 +85,7 @@ export function DynamicIsland() {
       </AnimatePresence>
 
       {/* Top-Center iPhone 17 / 18 Dynamic Island */}
-      <div className="fixed top-2 lg:top-3 left-1/2 -translate-x-1/2 z-[55] pointer-events-none flex justify-center">
+      <div className="wanzify-dynamic-island-anchor fixed left-1/2 -translate-x-1/2 z-[55] pointer-events-none flex justify-center" style={{ top: 'var(--wanzify-island-top, max(6px, calc(env(safe-area-inset-top, 0px) - 48px)))' }}>
         <AnimatePresence mode="wait">
           {expanded && currentTrack ? (
             <motion.section
