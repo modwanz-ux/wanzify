@@ -32,6 +32,7 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
+  icons: { icon: "/favicon.ico?v=2", shortcut: "/favicon.ico?v=2", apple: "/favicon.ico?v=2" },
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,
