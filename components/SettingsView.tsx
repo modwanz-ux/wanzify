@@ -1947,7 +1947,7 @@ export function SettingsView() {
       {/* 5. DEVELOPER COMMUNITY */}
       {showSection(
         'community',
-        'community komunitas developer saluran whatsapp tiktok telegram sannforum sann404 forum group'
+        'community komunitas developer saluran whatsapp tiktok telegram sannforum modwanz'
       ) && (
         <section data-testid="developer-community" className="space-y-2.5">
           <h2 className="px-1 text-[12px] font-bold uppercase tracking-wider text-[var(--m3-primary)]">
@@ -2039,7 +2039,7 @@ export function SettingsView() {
             {/* Subtle, balanced attribution matching Settings typography */}
             <div className="px-4 py-3">
               <p className="text-[11.5px] font-medium tracking-wide opacity-55">
-                POWERED BY SANN404 FORUM GROUP
+                POWERED BY modwanz
               </p>
             </div>
           </div>

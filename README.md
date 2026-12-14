@@ -315,7 +315,7 @@ npm run start
 
 ## Komunitas & Kredit
 
-**POWERED BY SANN404 FORUM GROUP**
+**POWERED BY modwanz**
 
 <p>
   <a href="https://whatsapp.com/channel/0029Vb7vOOyLY6cyTRQF1M06"><img src="https://img.shields.io/badge/WhatsApp_Channel-SANN404-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="WhatsApp Channel" /></a>
@@ -336,7 +336,7 @@ npm run start
 Proyek ini dilisensikan di bawah **Apache License 2.0**. Lihat berkas [`LICENSE`](./LICENSE) untuk rincian lengkap mengenai hak penggunaan, modifikasi, dan distribusi.
 
 ```text
-Copyright 2026 WANZIFY — SANN404 FORUM GROUP
+Copyright 2026 WANZIFY — modwanz
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
