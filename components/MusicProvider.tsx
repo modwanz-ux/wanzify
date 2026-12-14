@@ -1,5 +1,7 @@
 'use client';
 
+import { installHtml5AudioYTShim } from '@/lib/html5AudioAdapter';
+
 import React, {
   createContext,
   useCallback,
@@ -574,21 +576,8 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    if (window.YT?.Player) {
-      initPlayer();
-      return;
-    }
-
-    const existingScript = document.querySelector(
-      'script[src="https://www.youtube.com/iframe_api"]'
-    );
-    window.onYouTubeIframeAPIReady = () => initPlayer();
-    if (!existingScript) {
-      const tag = document.createElement('script');
-      tag.src = 'https://www.youtube.com/iframe_api';
-      tag.async = true;
-      document.head.appendChild(tag);
-    }
+    installHtml5AudioYTShim();
+    initPlayer();
   }, [resumePlaybackKeepAlive, showToast]);
 
   // Load new track into YT Player + fetch synced lyrics + auto-radio prefetch
