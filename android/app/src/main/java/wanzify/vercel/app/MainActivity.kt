@@ -6,8 +6,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -19,8 +21,18 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -52,6 +64,27 @@ class MainActivity : AppCompatActivity() {
                 window.__wanzifyBridgeInstalled = true;
                 window.__wanzifyMediaHandlers = {};
                 window.__wanzifyLastState = 'none';
+
+                // Tahan ikon Pengaturan (pojok kanan atas) 0.5 detik untuk buka Pengaturan Dynamic Island Overlay
+                var lpTimer = null;
+                document.addEventListener('touchstart', function(e) {
+                    var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                    if (!btn) return;
+                    var rect = btn.getBoundingClientRect();
+                    if (rect.top < 150 && rect.right > window.innerWidth - 90) {
+                        lpTimer = setTimeout(function() {
+                            if (window.WanzifyNative && window.WanzifyNative.openIslandSettings) {
+                                window.WanzifyNative.openIslandSettings();
+                            }
+                        }, 550);
+                    }
+                }, { passive: true });
+                document.addEventListener('touchend', function() {
+                    if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+                }, { passive: true });
+                document.addEventListener('touchmove', function() {
+                    if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+                }, { passive: true });
 
                 function sendMeta(meta) {
                     if (!meta || !window.WanzifyNative) return;
@@ -244,6 +277,11 @@ class MainActivity : AppCompatActivity() {
         fun updateLiked(liked: Boolean) {
             MediaBridge.service?.updateLiked(liked)
         }
+
+        @JavascriptInterface
+        fun openIslandSettings() {
+            runOnUiThread { showDynamicIslandSettingsDialog() }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
@@ -285,9 +323,7 @@ class MainActivity : AppCompatActivity() {
                 userAgentString = userAgentString.replace("; wv", "")
             }
 
-            // Bersihkan cache skrip lama agar selalu sinkron dengan versi web terbaru (LocalStorage tetap aman)
             clearCache(true)
-
             addJavascriptInterface(WanzifyJsBridge(), "WanzifyNative")
 
             CookieManager.getInstance().setAcceptCookie(true)
@@ -298,9 +334,7 @@ class MainActivity : AppCompatActivity() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
                     request: WebResourceRequest?
-                ): Boolean {
-                    return false
-                }
+                ): Boolean = false
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
@@ -330,6 +364,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        MediaBridge.onWebIslandVisibilityChange = { hideWebIsland ->
+            runOnUiThread {
+                val js = if (hideWebIsland) {
+                    "document.documentElement.classList.add('wanzify-hide-web-island');"
+                } else {
+                    "document.documentElement.classList.remove('wanzify-hide-web-island');"
+                }
+                webView.evaluateJavascript(js, null)
+            }
+        }
+
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#09090B"))
             layoutParams = ViewGroup.LayoutParams(
@@ -348,6 +393,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootContainer)
         setupCutoutInsetsObserver()
         webView.loadUrl(BuildConfig.APP_URL)
+        promptOverlayPermissionOnce()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -358,6 +404,145 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+    }
+
+    override fun onStart() {
+        super.onStart()
+        MediaBridge.isAppInForeground = true
+        MediaBridge.service?.syncDynamicIsland()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        MediaBridge.isAppInForeground = false
+        MediaBridge.service?.syncDynamicIsland()
+    }
+
+    private fun promptOverlayPermissionOnce() {
+        if (Settings.canDrawOverlays(this)) return
+        val prefs = getSharedPreferences("wanzify_app_prefs", MODE_PRIVATE)
+        if (prefs.getBoolean("overlay_prompt_shown", false)) return
+        prefs.edit().putBoolean("overlay_prompt_shown", true).apply()
+
+        AlertDialog.Builder(this)
+            .setTitle("Aktifkan Dynamic Island Latar Belakang")
+            .setMessage("Izinkan WANZIFY tampil di atas aplikasi lain agar Dynamic Island tetap muncul, bisa diklik, diatur, dan disembunyikan saat lagu diputar di latar belakang.")
+            .setPositiveButton("Izinkan") { _, _ -> openOverlayPermissionSettings() }
+            .setNegativeButton("Nanti", null)
+            .show()
+    }
+
+    private fun openOverlayPermissionSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Buka Setelan HP > Aplikasi > WANZIFY > Tampil di atas aplikasi lain", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showDynamicIslandSettingsDialog() {
+        val island = MediaBridge.service?.getDynamicIsland() ?: run {
+            startBackgroundService()
+            Toast.makeText(this, "Menyiapkan Dynamic Island, coba tahan ⚙️ lagi...", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val dp = resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(20), px(12), px(20), px(8))
+        }
+
+        val enableSwitch = Switch(this).apply {
+            text = "Aktifkan Dynamic Island Overlay"
+            isChecked = island.isEnabled()
+            setOnCheckedChangeListener { _, checked -> island.setEnabled(checked) }
+        }
+        container.addView(enableSwitch)
+
+        val modeLabel = TextView(this).apply {
+            text = "Mode Tampil:"
+            setPadding(0, px(12), 0, px(4))
+        }
+        container.addView(modeLabel)
+
+        val radioGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+        }
+        val rbBg = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Latar Belakang"
+        }
+        val rbAlways = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Selalu Tampil"
+        }
+        radioGroup.addView(rbBg)
+        radioGroup.addView(rbAlways)
+        radioGroup.check(if (island.getMode() == "always") rbAlways.id else rbBg.id)
+        radioGroup.setOnCheckedChangeListener { _, checkedId ->
+            island.setMode(if (checkedId == rbAlways.id) "always" else "background")
+        }
+        container.addView(radioGroup)
+
+        fun addSlider(title: String, minVal: Int, maxVal: Int, currentVal: Int, onChange: (Int) -> Unit) {
+            val lbl = TextView(this).apply {
+                text = "$title: ${currentVal}dp"
+                setPadding(0, px(10), 0, px(2))
+            }
+            val sb = SeekBar(this).apply {
+                max = maxVal - minVal
+                progress = (currentVal - minVal).coerceIn(0, maxVal - minVal)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        val actual = minVal + progress
+                        lbl.text = "$title: ${actual}dp"
+                        if (fromUser) onChange(actual)
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                })
+            }
+            container.addView(lbl)
+            container.addView(sb)
+        }
+
+        addSlider("Posisi Atas/Bawah (Y)", 0, 100, island.getOffsetYDp()) { island.setOffsetYDp(it) }
+        addSlider("Posisi Kiri/Kanan (X)", -100, 100, island.getOffsetXDp()) { island.setOffsetXDp(it) }
+        addSlider("Lebar Kapsul", 140, 320, island.getPillWidthDp()) { island.setPillWidthDp(it) }
+
+        if (!Settings.canDrawOverlays(this)) {
+            val permBtn = Button(this).apply {
+                text = "Beri Izin Tampil di Atas Aplikasi Lain"
+                setOnClickListener { openOverlayPermissionSettings() }
+            }
+            container.addView(permBtn)
+        }
+
+        val scroll = ScrollView(this).apply { addView(container) }
+
+        AlertDialog.Builder(this)
+            .setTitle("Pengaturan Dynamic Island")
+            .setView(scroll)
+            .setPositiveButton("Tampilkan Sekarang") { _, _ ->
+                if (!Settings.canDrawOverlays(this)) {
+                    openOverlayPermissionSettings()
+                } else {
+                    island.restoreAndShow()
+                }
+            }
+            .setNeutralButton("Reset") { _, _ ->
+                island.resetPreferences()
+                Toast.makeText(this, "Posisi Dynamic Island direset", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
     }
 
     private fun enableEdgeToEdgeCutout() {
@@ -396,48 +581,22 @@ class MainActivity : AppCompatActivity() {
             val safeTopPx = maxOf(statusBarTopPx, cutout?.safeInsetTop ?: 0)
             val safeTopDp = safeTopPx / density
 
-            val topCutout = cutout?.boundingRects?.firstOrNull {
-                it.top <= safeTopPx + 120 && it.height() > 0
-            }
-
-            val islandTopDp: Float
-            val islandMinHeightDp: Float
-            val cutoutWidthDp: Float
-
-            if (topCutout != null) {
-                val cutoutTopDp = topCutout.top / density
-                val cutoutHeightDp = topCutout.height() / density
-                cutoutWidthDp = topCutout.width() / density
-                islandMinHeightDp = maxOf(30f, cutoutHeightDp + 6f)
-                islandTopDp = maxOf(2f, cutoutTopDp - 3f)
-            } else {
-                cutoutWidthDp = 0f
-                islandMinHeightDp = 30f
-                islandTopDp = if (safeTopDp > islandMinHeightDp) {
-                    maxOf(4f, (safeTopDp - islandMinHeightDp) / 2f)
-                } else {
-                    4f
-                }
-            }
-
-            val finalSafeTop = maxOf(safeTopDp, islandTopDp + islandMinHeightDp + 10f)
+            // Tempatkan Dynamic Island web tepat di bawah batas status bar agar 100% bisa diklik
+            val islandTopDp = safeTopDp + 8f
 
             cutoutVarsJs = String.format(
                 Locale.US,
                 """
                 (function() {
                     var root = document.documentElement;
-                    root.classList.add('wanzify-edge-to-edge', 'wanzify-cutout-active');
+                    root.classList.add('wanzify-edge-to-edge');
+                    root.classList.remove('wanzify-cutout-active');
                     root.style.setProperty('--wanzify-safe-top', '%.1fpx');
                     root.style.setProperty('--wanzify-island-top', '%.1fpx');
-                    root.style.setProperty('--wanzify-island-min-h', '%.1fpx');
-                    root.style.setProperty('--wanzify-cutout-width', '%.1fpx');
                 })();
                 """.trimIndent(),
-                finalSafeTop,
-                islandTopDp,
-                islandMinHeightDp,
-                cutoutWidthDp
+                safeTopDp,
+                islandTopDp
             )
 
             webView.evaluateJavascript(cutoutVarsJs, null)
@@ -468,6 +627,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         if (isFinishing) {
             MediaBridge.onCommand = null
+            MediaBridge.onWebIslandVisibilityChange = null
             stopService(Intent(this, BackgroundAudioService::class.java))
             webView.destroy()
         }

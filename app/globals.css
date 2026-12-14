@@ -526,3 +526,11 @@ html.wanzify-cutout-active .wanzify-dynamic-island-anchor > :not(section) {
 html.wanzify-edge-to-edge .sticky.top-0 {
   top: var(--wanzify-safe-top, 0px) !important;
 }
+
+/* wanzify-hide-web-island */
+html.wanzify-hide-web-island .wanzify-dynamic-island-anchor {
+  display: none !important;
+}
+.wanzify-dynamic-island-anchor > * {
+  pointer-events: auto;
+}

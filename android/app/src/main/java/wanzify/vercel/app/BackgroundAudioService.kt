@@ -31,6 +31,7 @@ class BackgroundAudioService : Service() {
 
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var notificationManager: NotificationManager
+    private lateinit var dynamicIsland: DynamicIslandOverlay
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -76,6 +77,7 @@ class BackgroundAudioService : Service() {
     override fun onCreate() {
         super.onCreate()
         notificationManager = getSystemService(NotificationManager::class.java)
+        dynamicIsland = DynamicIslandOverlay(this)
         createNotificationChannel()
         initMediaSession()
         MediaBridge.service = this
@@ -91,6 +93,12 @@ class BackgroundAudioService : Service() {
         MediaBridge.pendingState?.let { state ->
             updatePlaybackState(state)
         }
+    }
+
+    fun getDynamicIsland(): DynamicIslandOverlay = dynamicIsland
+
+    fun syncDynamicIsland() {
+        dynamicIsland.syncVisibility()
     }
 
     private fun initMediaSession() {
@@ -109,6 +117,7 @@ class BackgroundAudioService : Service() {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
                     isPlaying = true
+                    dynamicIsland.updatePlaybackState(true)
                     pushPlaybackState()
                     refreshNotification()
                     MediaBridge.dispatchCommand("play")
@@ -116,6 +125,7 @@ class BackgroundAudioService : Service() {
 
                 override fun onPause() {
                     isPlaying = false
+                    dynamicIsland.updatePlaybackState(false)
                     pushPlaybackState()
                     refreshNotification()
                     MediaBridge.dispatchCommand("pause")
@@ -131,12 +141,14 @@ class BackgroundAudioService : Service() {
 
                 override fun onSeekTo(pos: Long) {
                     currentPositionMs = pos.coerceAtLeast(0L)
+                    dynamicIsland.updatePosition(currentPositionMs, currentDurationMs)
                     pushPlaybackState()
                     MediaBridge.dispatchCommand("seekto", currentPositionMs)
                 }
 
                 override fun onStop() {
                     isPlaying = false
+                    dynamicIsland.updatePlaybackState(false)
                     pushPlaybackState()
                     refreshNotification()
                     MediaBridge.dispatchCommand("pause")
@@ -158,6 +170,7 @@ class BackgroundAudioService : Service() {
             ACTION_STOP -> {
                 cancelSleepTimer()
                 releaseWakeLock()
+                dynamicIsland.destroy()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 foregroundStarted = false
                 stopSelf()
@@ -165,6 +178,7 @@ class BackgroundAudioService : Service() {
             }
             ACTION_PLAY_PAUSE -> {
                 isPlaying = !isPlaying
+                dynamicIsland.updatePlaybackState(isPlaying)
                 pushPlaybackState()
                 refreshNotification()
                 MediaBridge.dispatchCommand(if (isPlaying) "play" else "pause")
@@ -191,6 +205,8 @@ class BackgroundAudioService : Service() {
             currentArtist = artist.ifBlank { "WANZIFY" }
             currentAlbum = album.ifBlank { "WANZIFY" }
 
+            dynamicIsland.updateTrack(currentTitle, currentArtist)
+
             val urlChanged = artworkUrl.isNotBlank() && artworkUrl != currentArtworkUrl
             if (urlChanged) {
                 currentArtworkUrl = artworkUrl
@@ -198,6 +214,7 @@ class BackgroundAudioService : Service() {
             } else if (artworkUrl.isBlank()) {
                 currentArtworkUrl = ""
                 currentArtworkBitmap = null
+                dynamicIsland.updateArtwork(null)
             }
 
             pushMetadata()
@@ -212,6 +229,7 @@ class BackgroundAudioService : Service() {
             if (isPlaying) {
                 acquireWakeLock()
             }
+            dynamicIsland.updatePlaybackState(isPlaying)
             pushPlaybackState()
             refreshNotification()
         }
@@ -227,6 +245,7 @@ class BackgroundAudioService : Service() {
             if (rate > 0f) {
                 playbackSpeed = rate
             }
+            dynamicIsland.updatePosition(currentPositionMs, currentDurationMs)
             if (durationChanged) {
                 pushMetadata()
             }
@@ -238,6 +257,7 @@ class BackgroundAudioService : Service() {
         mainHandler.post {
             if (isLiked != liked) {
                 isLiked = liked
+                dynamicIsland.updateLiked(liked)
                 pushPlaybackState()
                 refreshNotification()
             }
@@ -246,6 +266,7 @@ class BackgroundAudioService : Service() {
 
     private fun handleToggleLike() {
         isLiked = !isLiked
+        dynamicIsland.updateLiked(isLiked)
         pushPlaybackState()
         refreshNotification()
         MediaBridge.dispatchCommand("togglelike")
@@ -264,6 +285,7 @@ class BackgroundAudioService : Service() {
             val task = Runnable {
                 sleepTimerMinutes = 0
                 isPlaying = false
+                dynamicIsland.updatePlaybackState(false)
                 pushPlaybackState()
                 refreshNotification()
                 MediaBridge.dispatchCommand("pause")
@@ -327,6 +349,7 @@ class BackgroundAudioService : Service() {
                         mainHandler.post {
                             if (currentArtworkUrl == urlStr) {
                                 currentArtworkBitmap = scaled
+                                dynamicIsland.updateArtwork(scaled)
                                 pushMetadata()
                                 refreshNotification()
                             }
@@ -334,7 +357,7 @@ class BackgroundAudioService : Service() {
                     }
                 }
             } catch (_: Exception) {
-                // Abaikan jika gagal mengunduh sampul
+                // ignore
             }
         }
     }
@@ -495,6 +518,7 @@ class BackgroundAudioService : Service() {
     override fun onDestroy() {
         cancelSleepTimer()
         releaseWakeLock()
+        dynamicIsland.destroy()
         MediaBridge.service = null
         mediaSession.isActive = false
         mediaSession.release()

@@ -5,7 +5,13 @@ object MediaBridge {
     var service: BackgroundAudioService? = null
 
     @Volatile
+    var isAppInForeground: Boolean = true
+
+    @Volatile
     var onCommand: ((action: String, value: Long) -> Unit)? = null
+
+    @Volatile
+    var onWebIslandVisibilityChange: ((hideWebIsland: Boolean) -> Unit)? = null
 
     @Volatile
     var pendingTitle: String? = null
