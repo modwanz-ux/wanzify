@@ -534,3 +534,52 @@ html.wanzify-hide-web-island .wanzify-dynamic-island-anchor {
 .wanzify-dynamic-island-anchor > * {
   pointer-events: auto;
 }
+
+
+/* === WANZIFY IOS DYNAMIC ISLAND SAFE-AREA FIX === */
+/* Pelindung safe-area atas solid agar konten scroll (genre/album) tidak menembus ke belakang Dynamic Island */
+html.wanzify-edge-to-edge body::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--wanzify-safe-top, 0px);
+  background-color: var(--m3-bg, #09090b);
+  z-index: 42;
+  pointer-events: none;
+}
+
+@media (display-mode: standalone) {
+  body::before {
+    content: "";
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--wanzify-safe-top, env(safe-area-inset-top, 0px));
+    background-color: var(--m3-bg, #09090b);
+    z-index: 42;
+    pointer-events: none;
+  }
+}
+
+html.wanzify-edge-to-edge header,
+html.wanzify-edge-to-edge .sticky.top-0 {
+  top: var(--wanzify-safe-top, 0px) !important;
+}
+
+/* Gaya kapsul iOS hitam pekat (#000000) untuk fallback/versi web */
+.wanzify-dynamic-island-anchor > button,
+.wanzify-dynamic-island-anchor > div,
+.wanzify-dynamic-island-anchor > section {
+  background-color: #000000 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.72), 0 2px 8px rgba(0, 0, 0, 0.5) !important;
+  transition: transform 0.35s cubic-bezier(0.22, 1.12, 0.36, 1), opacity 0.22s ease !important;
+}
+
+html.wanzify-hide-web-island .wanzify-dynamic-island-anchor {
+  display: none !important;
+}
+/* === END WANZIFY IOS DYNAMIC ISLAND SAFE-AREA FIX === */

@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -48,7 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: BackgroundWebView
     private var cutoutVarsJs: String = ""
     private var hideWebIslandNow: Boolean = false
-    private var lastAutoCutoutTopDp: Int = 4
+    private var lastAutoCutoutTopDp: Int = 6
 
     private val visibilityAndMediaBridgeJs = """
         (function() {
@@ -74,7 +75,7 @@ class MainActivity : AppCompatActivity() {
                     var btn = e.target && e.target.closest ? e.target.closest('button') : null;
                     if (!btn) return;
                     var rect = btn.getBoundingClientRect();
-                    if (rect.top < 170 && rect.right > window.innerWidth - 95) {
+                    if (rect.top < 190 && rect.right > window.innerWidth - 95) {
                         lpTimer = setTimeout(function() {
                             if (window.WanzifyNative && window.WanzifyNative.openIslandSettings) {
                                 window.WanzifyNative.openIslandSettings();
@@ -403,6 +404,13 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        hideStatusBarOnly()
+        ViewCompat.requestApplyInsets(rootContainer)
+        MediaBridge.service?.syncDynamicIsland()
+    }
+
     override fun onStart() {
         super.onStart()
         MediaBridge.isAppInForeground = true
@@ -468,7 +476,6 @@ class MainActivity : AppCompatActivity() {
         controller.isAppearanceLightNavigationBars = false
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        // Sembunyikan indikator jam, baterai, sinyal data, Wi-Fi, dan ikon notifikasi saat di dalam aplikasi
         controller.hide(WindowInsetsCompat.Type.statusBars())
     }
 
@@ -480,7 +487,7 @@ class MainActivity : AppCompatActivity() {
 
         AlertDialog.Builder(this)
             .setTitle("Aktifkan Dynamic Island")
-            .setMessage("Izinkan WANZIFY tampil di atas aplikasi lain agar Dynamic Island berada tepat di belakang kamera baik di dalam aplikasi maupun di latar belakang.")
+            .setMessage("Izinkan WANZIFY tampil di atas aplikasi lain agar Dynamic Island bergaya iPhone tampil tepat di area kamera baik saat membuka aplikasi maupun di latar belakang.")
             .setPositiveButton("Izinkan") { _, _ -> openOverlayPermissionSettings() }
             .setNegativeButton("Nanti", null)
             .show()
@@ -569,7 +576,7 @@ class MainActivity : AppCompatActivity() {
 
         addSlider("Posisi Atas/Bawah (Y)", 0, 100, island.getOffsetYDp()) { island.setOffsetYDp(it) }
         addSlider("Posisi Kiri/Kanan (X)", -100, 100, island.getOffsetXDp()) { island.setOffsetXDp(it) }
-        addSlider("Lebar Kapsul", 136, 320, island.getPillWidthDp()) { island.setPillWidthDp(it) }
+        addSlider("Lebar Kapsul", 160, 320, island.getPillWidthDp()) { island.setPillWidthDp(it) }
 
         if (!Settings.canDrawOverlays(this)) {
             val permBtn = Button(this).apply {
@@ -621,16 +628,18 @@ class MainActivity : AppCompatActivity() {
                 it.top <= safeTopPx + 120 && it.height() > 0
             }
 
+            // Pusatkan kapsul 38dp secara vertikal terhadap lubang kamera depan HP
             val cameraTopDp = if (topCutout != null) {
-                maxOf(2f, (topCutout.top / density) - 2f)
+                val cutoutCenterDp = (topCutout.top + topCutout.height() / 2f) / density
+                maxOf(4f, cutoutCenterDp - 19f)
             } else {
-                4f
+                6f
             }
             lastAutoCutoutTopDp = cameraTopDp.toInt()
             MediaBridge.service?.getDynamicIsland()?.setAutoCutoutTopDp(lastAutoCutoutTopDp)
 
-            // Jarak aman agar header WANZIFY tidak tertimpa Dynamic Island di area kamera
-            val finalSafeTop = maxOf(safeTopDp, cameraTopDp + 38f)
+            // Area aman solid di atas header WANZIFY agar tidak ada konten yang bertabrakan dengan Dynamic Island
+            val finalSafeTop = maxOf(safeTopDp, cameraTopDp + 44f)
 
             cutoutVarsJs = String.format(
                 Locale.US,
