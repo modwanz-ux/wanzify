@@ -49,7 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: BackgroundWebView
     private var cutoutVarsJs: String = ""
     private var hideWebIslandNow: Boolean = false
-    private var lastAutoCutoutTopDp: Int = 6
+    private var lastAutoCutoutTopDp: Int = 10
 
     private val visibilityAndMediaBridgeJs = """
         (function() {
@@ -576,7 +576,7 @@ class MainActivity : AppCompatActivity() {
 
         addSlider("Posisi Atas/Bawah (Y)", 0, 100, island.getOffsetYDp()) { island.setOffsetYDp(it) }
         addSlider("Posisi Kiri/Kanan (X)", -100, 100, island.getOffsetXDp()) { island.setOffsetXDp(it) }
-        addSlider("Lebar Kapsul", 160, 320, island.getPillWidthDp()) { island.setPillWidthDp(it) }
+        addSlider("Lebar Kapsul", 136, 260, island.getPillWidthDp()) { island.setPillWidthDp(it) }
 
         if (!Settings.canDrawOverlays(this)) {
             val permBtn = Button(this).apply {
@@ -628,18 +628,18 @@ class MainActivity : AppCompatActivity() {
                 it.top <= safeTopPx + 120 && it.height() > 0
             }
 
-            // Pusatkan kapsul 38dp secara vertikal terhadap lubang kamera depan HP
+            // Posisikan kapsul 36dp sedikit lebih rendah (~9-11dp dari tepi atas) agar tepat memeluk kamera depan seperti iPhone
             val cameraTopDp = if (topCutout != null) {
-                val cutoutCenterDp = (topCutout.top + topCutout.height() / 2f) / density
-                maxOf(4f, cutoutCenterDp - 19f)
+                val cutoutBottomDp = topCutout.bottom / density
+                maxOf(9f, minOf(13f, cutoutBottomDp - 24f))
             } else {
-                6f
+                10f
             }
             lastAutoCutoutTopDp = cameraTopDp.toInt()
             MediaBridge.service?.getDynamicIsland()?.setAutoCutoutTopDp(lastAutoCutoutTopDp)
 
             // Area aman solid di atas header WANZIFY agar tidak ada konten yang bertabrakan dengan Dynamic Island
-            val finalSafeTop = maxOf(safeTopDp, cameraTopDp + 44f)
+            val finalSafeTop = maxOf(safeTopDp, cameraTopDp + 42f)
 
             cutoutVarsJs = String.format(
                 Locale.US,

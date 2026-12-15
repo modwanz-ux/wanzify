@@ -10,15 +10,18 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
@@ -38,13 +41,13 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 
 class DynamicIslandOverlay(private val context: Context) {
 
     companion object {
-        private const val PREFS_NAME = "wanzify_dynamic_island_v3"
+        // v4 agar lebar lama (224dp) & offset lama otomatis terkalibrasi ulang
+        private const val PREFS_NAME = "wanzify_dynamic_island_v4"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_MODE = "mode" // "always" | "background"
         private const val KEY_OFFSET_Y = "offset_y_dp"
@@ -53,14 +56,19 @@ class DynamicIslandOverlay(private val context: Context) {
 
         private val DEFAULT_ACCENT = Color.parseColor("#FF5E8A")
         private val PURE_BLACK = Color.parseColor("#000000")
-        private val RIM_STROKE = Color.parseColor("#1CFFFFFF")
-        private const val PILL_HEIGHT_DP = 38
+        private val RIM_STROKE = Color.parseColor("#18FFFFFF")
+
+        private const val PILL_HEIGHT_DP = 36
+        private const val IDLE_WIDTH_DP = 126
+        private const val MIN_ACTIVE_WIDTH_DP = 154
+        private const val DEFAULT_ACTIVE_WIDTH_DP = 172
+        private const val MAX_ACTIVE_WIDTH_DP = 184
     }
 
-    /** Kurva pegas halus khas iOS (sedikit overshoot ~4.8% lalu stabil tanpa memantul berlebihan) */
+    /** Kurva pegas halus khas iOS */
     private class IosSpringInterpolator(
-        private val damping: Float = 9.2f,
-        private val frequency: Float = 9.5f
+        private val damping: Float = 9.4f,
+        private val frequency: Float = 9.2f
     ) : TimeInterpolator {
         override fun getInterpolation(input: Float): Float {
             if (input <= 0f) return 0f
@@ -69,7 +77,7 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** 5-Bar Audio Waveform 60fps yang hanya bergerak saat lagu benar-benar diputar */
+    /** 5-Bar Audio Waveform 60fps yang bergerak mengikuti status pemutaran */
     private inner class AudioWaveformView(ctx: Context) : View(ctx) {
         private val barCount = 5
         private val heights = FloatArray(barCount) { 0.22f }
@@ -164,9 +172,9 @@ class DynamicIslandOverlay(private val context: Context) {
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
-            val gap = dp(2.2f).toFloat()
+            val gap = dpF(1.8f)
             val barWidth = ((w - gap * (barCount - 1)) / barCount).coerceAtLeast(2f)
-            val radius = barWidth / 2f
+            val radius = barWidth * 0.5f
 
             for (i in 0 until barCount) {
                 val bh = (h * heights[i]).coerceAtLeast(barWidth)
@@ -178,7 +186,154 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Progress Bar tipis elegan gaya iOS yang menebal halus saat disentuh/digeser */
+    /** Progress Bar horizontal tipis 60fps di bagian bawah dalam Dynamic Island compact */
+    private inner class CompactProgressBarView(ctx: Context) : View(ctx) {
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#29FFFFFF")
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = DEFAULT_ACCENT
+        }
+        private val shimmerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+
+        private val trackRect = RectF()
+        private val fillRect = RectF()
+
+        private var basePositionMs = 0L
+        private var baseTimestampMs = SystemClock.elapsedRealtime()
+        private var durationMs = 0L
+        private var playing = false
+        private var displayedRatio = 0f
+        private var running = false
+
+        private val frameCallback = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (!running || !isAttachedToWindow) {
+                    running = false
+                    return
+                }
+
+                val nowMs = SystemClock.elapsedRealtime()
+                val livePos = if (playing) {
+                    basePositionMs + (nowMs - baseTimestampMs).coerceAtLeast(0L)
+                } else {
+                    basePositionMs
+                }
+
+                val targetRatio = if (durationMs > 0L) {
+                    (livePos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+
+                val diff = targetRatio - displayedRatio
+                if (abs(diff) < 0.0005f) {
+                    displayedRatio = targetRatio
+                } else {
+                    displayedRatio += diff * 0.22f
+                }
+
+                invalidate()
+
+                if (playing || abs(targetRatio - displayedRatio) >= 0.0005f) {
+                    Choreographer.getInstance().postFrameCallback(this)
+                } else {
+                    running = false
+                }
+            }
+        }
+
+        fun setAccentColor(color: Int) {
+            fillPaint.color = color
+            invalidate()
+        }
+
+        fun syncState(posMs: Long, durMs: Long, isNowPlaying: Boolean) {
+            basePositionMs = posMs.coerceAtLeast(0L)
+            baseTimestampMs = SystemClock.elapsedRealtime()
+            if (durMs > 0L) durationMs = durMs
+            playing = isNowPlaying
+
+            if (durationMs > 0L && displayedRatio == 0f && basePositionMs > 0L) {
+                displayedRatio = (basePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            }
+
+            if (isAttachedToWindow && visibility == VISIBLE) {
+                startLoop()
+            } else {
+                invalidate()
+            }
+        }
+
+        fun stop() {
+            running = false
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+        }
+
+        private fun startLoop() {
+            if (running) return
+            running = true
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (playing && visibility == VISIBLE) startLoop()
+        }
+
+        override fun onDetachedFromWindow() {
+            stop()
+            super.onDetachedFromWindow()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            val barH = dpF(2.2f).coerceAtMost(h)
+            val top = (h - barH) * 0.5f
+            val bottom = top + barH
+            val radius = barH * 0.5f
+
+            trackRect.set(0f, top, w, bottom)
+            canvas.drawRoundRect(trackRect, radius, radius, trackPaint)
+
+            if (displayedRatio > 0.002f) {
+                val fillW = max(barH, w * displayedRatio)
+                fillRect.set(0f, top, fillW, bottom)
+                canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
+
+                // Kilau lembut bergaya iOS saat musik aktif berjalan
+                if (playing && fillW > dpF(10f)) {
+                    val phase = (SystemClock.elapsedRealtime() % 2400L) / 2400f
+                    val sweepSpan = max(dpF(24f), fillW * 0.36f)
+                    val cx = -sweepSpan + (fillW + sweepSpan * 2f) * phase
+                    shimmerPaint.shader = LinearGradient(
+                        cx - sweepSpan * 0.5f,
+                        top,
+                        cx + sweepSpan * 0.5f,
+                        top,
+                        intArrayOf(
+                            Color.TRANSPARENT,
+                            Color.parseColor("#88FFFFFF"),
+                            Color.TRANSPARENT
+                        ),
+                        floatArrayOf(0f, 0.5f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRoundRect(fillRect, radius, radius, shimmerPaint)
+                }
+            }
+        }
+    }
+
+    /** Progress Bar tipis elegan gaya iOS untuk tampilan Expanded */
     private inner class IosProgressBarView(ctx: Context) : View(ctx) {
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -239,7 +394,7 @@ class DynamicIslandOverlay(private val context: Context) {
             val right = (width - paddingRight).toFloat()
             if (right <= left) return
 
-            val barH = if (dragging) dp(7).toFloat() else dp(4.5f).toFloat()
+            val barH = if (dragging) dpF(7f) else dpF(4.5f)
             val cy = height * 0.5f
             val top = cy - barH * 0.5f
             val bottom = cy + barH * 0.5f
@@ -265,6 +420,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var shellBg: GradientDrawable? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var morphAnimator: ValueAnimator? = null
+    private var widthAnimator: ValueAnimator? = null
 
     private var isAttached = false
     private var isExpanded = false
@@ -272,7 +428,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var dismissedTemporarily = false
     private var hasActiveTrack = false
     private var isSeeking = false
-    private var autoCutoutTopDp = 4
+    private var autoCutoutTopDp = 10
 
     private var currentTitle = "WANZIFY"
     private var currentArtist = "Siap memutar musik"
@@ -284,12 +440,13 @@ class DynamicIslandOverlay(private val context: Context) {
     private var currentDurationMs = 0L
 
     // Layer Compact
-    private var compactContent: LinearLayout? = null
+    private var compactWrapper: FrameLayout? = null
     private var pillArtView: ImageView? = null
     private var pillIdleDot: View? = null
     private var pillTitleView: TextView? = null
     private var pillArtistView: TextView? = null
     private var pillWaveform: AudioWaveformView? = null
+    private var compactProgressBar: CompactProgressBarView? = null
 
     // Layer Expanded
     private var expandedContent: LinearLayout? = null
@@ -319,7 +476,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 } else {
                     currentPositionMs += 1000L
                 }
-                updateProgressViews()
+                updateExpandedProgressOnly()
             }
             if (isAttached && isPlaying) {
                 mainHandler.postDelayed(this, 1000L)
@@ -342,7 +499,7 @@ class DynamicIslandOverlay(private val context: Context) {
     }
 
     fun setAutoCutoutTopDp(topDp: Int) {
-        autoCutoutTopDp = topDp.coerceIn(0, 60)
+        autoCutoutTopDp = topDp.coerceIn(6, 48)
         if (!prefs.contains(KEY_OFFSET_Y)) {
             mainHandler.post {
                 updateInlineSettingsLabels()
@@ -367,17 +524,36 @@ class DynamicIslandOverlay(private val context: Context) {
         applyLayoutParams()
     }
 
-    fun getPillWidthDp(): Int = prefs.getInt(KEY_PILL_WIDTH, 224)
+    /** Menghitung lebar kapsul medium yang proporsional dengan konten & ukuran layar */
+    private fun computeAdaptivePillWidthDp(): Int {
+        if (prefs.contains(KEY_PILL_WIDTH)) {
+            return prefs.getInt(KEY_PILL_WIDTH, DEFAULT_ACTIVE_WIDTH_DP).coerceIn(136, 260)
+        }
+        val screenWidthDp = (context.resources.displayMetrics.widthPixels /
+            context.resources.displayMetrics.density).toInt()
+        val maxSafeForScreen = (screenWidthDp * 0.47f).toInt().coerceIn(158, MAX_ACTIVE_WIDTH_DP)
+
+        if (!hasActiveTrack) {
+            return IDLE_WIDTH_DP.coerceAtMost(maxSafeForScreen)
+        }
+
+        val effectiveChars = max(currentTitle.length, (currentArtist.length * 0.78f).toInt())
+        val contentTarget = when {
+            effectiveChars <= 9 -> MIN_ACTIVE_WIDTH_DP
+            effectiveChars <= 14 -> 166
+            effectiveChars <= 19 -> 176
+            else -> MAX_ACTIVE_WIDTH_DP
+        }
+        return contentTarget.coerceIn(MIN_ACTIVE_WIDTH_DP, maxSafeForScreen)
+    }
+
+    fun getPillWidthDp(): Int = computeAdaptivePillWidthDp()
+
     fun setPillWidthDp(dpVal: Int) {
-        prefs.edit().putInt(KEY_PILL_WIDTH, dpVal.coerceIn(160, 320)).apply()
+        prefs.edit().putInt(KEY_PILL_WIDTH, dpVal.coerceIn(136, 260)).apply()
         updateInlineSettingsLabels()
         if (!isExpanded) {
-            val shell = islandShell
-            if (shell != null) {
-                shell.layoutParams = FrameLayout.LayoutParams(dp(getPillWidthDp()), dp(PILL_HEIGHT_DP)).apply {
-                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                }
-            }
+            animateCompactWidth(dp(getPillWidthDp()))
         }
         applyLayoutParams()
     }
@@ -387,9 +563,7 @@ class DynamicIslandOverlay(private val context: Context) {
         dismissedTemporarily = false
         updateInlineSettingsLabels()
         if (!isExpanded) {
-            islandShell?.layoutParams = FrameLayout.LayoutParams(dp(getPillWidthDp()), dp(PILL_HEIGHT_DP)).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            }
+            animateCompactWidth(dp(getPillWidthDp()))
         }
         applyLayoutParams()
         syncVisibility()
@@ -430,6 +604,9 @@ class DynamicIslandOverlay(private val context: Context) {
                 crossfadeText(pillArtistView, currentArtist)
                 crossfadeText(expTitleView, currentTitle)
                 crossfadeText(expArtistView, currentArtist)
+                if (isAttached && !isExpanded) {
+                    animateCompactWidth(dp(getPillWidthDp()))
+                }
             } else {
                 pillTitleView?.text = currentTitle
                 pillArtistView?.text = currentArtist
@@ -446,8 +623,10 @@ class DynamicIslandOverlay(private val context: Context) {
         mainHandler.post {
             applyArtworkAnimated(pillArtView, bitmap)
             applyArtworkAnimated(expArtView, bitmap)
-            pillWaveform?.setAccentColor(currentAccentColor)
-            expWaveform?.setAccentColor(currentAccentColor)
+            val activeAccent = if (isPlaying) currentAccentColor else Color.parseColor("#8E8E93")
+            pillWaveform?.setAccentColor(activeAccent)
+            expWaveform?.setAccentColor(activeAccent)
+            compactProgressBar?.setAccentColor(activeAccent)
         }
     }
 
@@ -457,8 +636,11 @@ class DynamicIslandOverlay(private val context: Context) {
         mainHandler.post {
             updateCompactVisibility()
             updatePlayStateViews()
+            if (isAttached && !isExpanded) {
+                animateCompactWidth(dp(getPillWidthDp()))
+            }
             syncVisibility()
-            restartTimersAndWaveforms()
+            restartTimersAndAnimations()
         }
     }
 
@@ -466,7 +648,10 @@ class DynamicIslandOverlay(private val context: Context) {
         if (!isSeeking) {
             currentPositionMs = positionMs.coerceAtLeast(0L)
             if (durationMs > 0L) currentDurationMs = durationMs
-            mainHandler.post { updateProgressViews() }
+            mainHandler.post {
+                updateExpandedProgressOnly()
+                compactProgressBar?.syncState(currentPositionMs, currentDurationMs, isPlaying && !isExpanded)
+            }
         }
     }
 
@@ -496,7 +681,7 @@ class DynamicIslandOverlay(private val context: Context) {
             if (shouldShow) {
                 attachIfNeeded()
                 applyLayoutParams()
-                restartTimersAndWaveforms()
+                restartTimersAndAnimations()
             } else {
                 isExpanded = false
                 showInlineSettings = false
@@ -505,11 +690,17 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    private fun restartTimersAndWaveforms() {
+    private fun restartTimersAndAnimations() {
         mainHandler.removeCallbacks(progressTicker)
         val animateWave = isAttached && isPlaying && hasActiveTrack
         pillWaveform?.setPlaying(animateWave && !isExpanded)
         expWaveform?.setPlaying(animateWave && isExpanded)
+
+        if (isAttached && !isExpanded && hasActiveTrack) {
+            compactProgressBar?.syncState(currentPositionMs, currentDurationMs, isPlaying)
+        } else {
+            compactProgressBar?.stop()
+        }
 
         if (isAttached && isPlaying) {
             mainHandler.postDelayed(progressTicker, 1000L)
@@ -526,11 +717,10 @@ class DynamicIslandOverlay(private val context: Context) {
             layoutParams = params
             isAttached = true
             updateAllViews()
-            // Animasi kemunculan halus khas iOS
             islandShell?.apply {
                 alpha = 0f
-                scaleX = 0.86f
-                scaleY = 0.86f
+                scaleX = 0.88f
+                scaleY = 0.88f
                 animate()
                     .alpha(1f)
                     .scaleX(1f)
@@ -548,8 +738,11 @@ class DynamicIslandOverlay(private val context: Context) {
         mainHandler.removeCallbacks(progressTicker)
         morphAnimator?.cancel()
         morphAnimator = null
+        widthAnimator?.cancel()
+        widthAnimator = null
         pillWaveform?.stop()
         expWaveform?.stop()
+        compactProgressBar?.stop()
         if (!isAttached) return
         try {
             rootFrame?.let { windowManager.removeView(it) }
@@ -606,7 +799,36 @@ class DynamicIslandOverlay(private val context: Context) {
 
     private fun expandedCardWidthPx(): Int {
         val screenWidth = context.resources.displayMetrics.widthPixels
-        return minOf(screenWidth - dp(24), dp(364))
+        return minOf(screenWidth - dp(28), dp(354))
+    }
+
+    private fun animateCompactWidth(targetW: Int) {
+        if (isExpanded || morphAnimator != null) return
+        val shell = islandShell ?: return
+        val startW = shell.layoutParams.width.takeIf { it > 0 } ?: shell.width
+        if (startW <= 0 || abs(startW - targetW) < 2) {
+            val lp = shell.layoutParams
+            lp.width = targetW
+            shell.layoutParams = lp
+            return
+        }
+        widthAnimator?.cancel()
+        widthAnimator = ValueAnimator.ofInt(startW, targetW).apply {
+            duration = 280L
+            interpolator = IosSpringInterpolator()
+            addUpdateListener { va ->
+                val lp = shell.layoutParams
+                lp.width = va.animatedValue as Int
+                shell.layoutParams = lp
+                shell.invalidateOutline()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    widthAnimator = null
+                }
+            })
+            start()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -614,7 +836,6 @@ class DynamicIslandOverlay(private val context: Context) {
         val root = FrameLayout(context).apply {
             clipChildren = false
             clipToPadding = false
-            // Tap di luar area expanded otomatis mengecilkan kembali ke compact pill (khas iOS)
             setOnTouchListener { _, ev ->
                 if (ev.action == MotionEvent.ACTION_OUTSIDE && isExpanded) {
                     setExpanded(false)
@@ -628,19 +849,19 @@ class DynamicIslandOverlay(private val context: Context) {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(PURE_BLACK)
-            cornerRadius = dp(PILL_HEIGHT_DP / 2).toFloat()
+            cornerRadius = dpF(PILL_HEIGHT_DP * 0.5f)
             setStroke(dp(1), RIM_STROKE)
         }
         shellBg = bg
 
         val shell = FrameLayout(context).apply {
             background = bg
-            elevation = dp(14).toFloat()
+            elevation = dpF(12f)
             clipChildren = true
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    val r = shellBg?.cornerRadius ?: dp(PILL_HEIGHT_DP / 2).toFloat()
+                    val r = shellBg?.cornerRadius ?: dpF(PILL_HEIGHT_DP * 0.5f)
                     outline.setRoundRect(0, 0, view.width, view.height, r)
                 }
             }
@@ -654,12 +875,19 @@ class DynamicIslandOverlay(private val context: Context) {
         islandShell = shell
 
         // ==================================================================
-        // LAYER 1: COMPACT PILL (Cover | Judul + Artis | Audio Waveform 5-Bar)
+        // LAYER 1: COMPACT PILL (Cover | Judul + Artis | Waveform + Progress Bar)
         // ==================================================================
-        val compact = LinearLayout(context).apply {
+        val compactWrap = FrameLayout(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val compactRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(7), dp(5), dp(12), dp(5))
+            setPadding(dp(7), dp(4), dp(10), dp(7))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -668,17 +896,17 @@ class DynamicIslandOverlay(private val context: Context) {
 
         val pArt = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
-                marginEnd = dp(9)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                marginEnd = dp(7)
             }
-            clipToRoundRect(8)
+            clipToRoundRect(6)
         }
         pillArtView = pArt
 
         val pIdleDot = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
                 marginStart = dp(4)
-                marginEnd = dp(8)
+                marginEnd = dp(7)
             }
             background = roundedRect(Color.parseColor("#52525B"), 4, Color.TRANSPARENT, 0)
             visibility = View.GONE
@@ -693,7 +921,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
         val pTitle = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -703,7 +931,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
         val pArtist = TextView(context).apply {
             setTextColor(Color.parseColor("#9CA3AF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
@@ -714,21 +942,37 @@ class DynamicIslandOverlay(private val context: Context) {
         pTextCol.addView(pArtist)
 
         val pWave = AudioWaveformView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(16)).apply {
-                marginStart = dp(9)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(13)).apply {
+                marginStart = dp(7)
             }
         }
         pillWaveform = pWave
 
-        compact.addView(pArt)
-        compact.addView(pIdleDot)
-        compact.addView(pTextCol)
-        compact.addView(pWave)
+        compactRow.addView(pArt)
+        compactRow.addView(pIdleDot)
+        compactRow.addView(pTextCol)
+        compactRow.addView(pWave)
 
-        // Gestur Compact Pill: Ketuk -> Morph ke Expanded | Geser ke atas -> Sembunyikan
+        // Bar progres horizontal tipis & dinamis di dalam bagian bawah kapsul (inset 18dp agar tidak terpotong)
+        val cProgress = CompactProgressBarView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(3),
+                Gravity.BOTTOM
+            ).apply {
+                marginStart = dp(18)
+                marginEnd = dp(18)
+                bottomMargin = dp(3)
+            }
+        }
+        compactProgressBar = cProgress
+
+        compactWrap.addView(compactRow)
+        compactWrap.addView(cProgress)
+
         var downX = 0f
         var downY = 0f
-        compact.setOnTouchListener { _, ev ->
+        compactWrap.setOnTouchListener { _, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.rawX
@@ -757,7 +1001,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 else -> false
             }
         }
-        compactContent = compact
+        compactWrapper = compactWrap
 
         // ==================================================================
         // LAYER 2: EXPANDED VIEW (iOS Now Playing Dynamic Island)
@@ -773,7 +1017,6 @@ class DynamicIslandOverlay(private val context: Context) {
             )
         }
 
-        // Baris 1: Artwork Besar + Judul & Artis + Live Waveform
         val topRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -785,10 +1028,10 @@ class DynamicIslandOverlay(private val context: Context) {
 
         val eArt = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52)).apply {
                 marginEnd = dp(12)
             }
-            clipToRoundRect(14)
+            clipToRoundRect(13)
             setOnClickListener { openWanzifyApp() }
         }
         expArtView = eArt
@@ -801,7 +1044,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
         val eTitle = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -810,7 +1053,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
         val eArtist = TextView(context).apply {
             setTextColor(Color.parseColor("#A1A1AA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setPadding(0, dp(2), 0, 0)
@@ -821,7 +1064,7 @@ class DynamicIslandOverlay(private val context: Context) {
         metaCol.addView(eArtist)
 
         val eWave = AudioWaveformView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(24), dp(18)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(16)).apply {
                 marginStart = dp(10)
             }
             setOnClickListener { setExpanded(false) }
@@ -832,7 +1075,6 @@ class DynamicIslandOverlay(private val context: Context) {
         topRow.addView(metaCol)
         topRow.addView(eWave)
 
-        // Baris 2: Progress Bar iOS + Durasi Berjalan & Total Durasi
         val progressBar = IosProgressBarView(context).apply {
             setPadding(0, dp(6), 0, dp(6))
             layoutParams = LinearLayout.LayoutParams(
@@ -853,7 +1095,8 @@ class DynamicIslandOverlay(private val context: Context) {
                 if (currentDurationMs > 0L) {
                     val target = (currentDurationMs * ratio).toLong()
                     currentPositionMs = target
-                    updateProgressViews()
+                    updateExpandedProgressOnly()
+                    compactProgressBar?.syncState(currentPositionMs, currentDurationMs, false)
                     MediaBridge.dispatchCommand("seekto", target)
                 }
             }
@@ -890,7 +1133,6 @@ class DynamicIslandOverlay(private val context: Context) {
         timeRow.addView(posTv)
         timeRow.addView(totalTv)
 
-        // Baris 3: Kontrol Media iOS (Suka | Prev | Play/Pause | Next | Atur & Kecilkan)
         val ctrlRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -929,7 +1171,7 @@ class DynamicIslandOverlay(private val context: Context) {
             setColorFilter(Color.WHITE)
             setPadding(dp(10), dp(10), dp(10), dp(10))
             background = roundedRect(Color.parseColor("#24FFFFFF"), 25, Color.TRANSPARENT, 0)
-            layoutParams = LinearLayout.LayoutParams(dp(50), dp(50)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
                 marginStart = dp(18)
                 marginEnd = dp(18)
             }
@@ -938,7 +1180,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 val next = !isPlaying
                 isPlaying = next
                 updatePlayStateViews()
-                restartTimersAndWaveforms()
+                restartTimersAndAnimations()
                 MediaBridge.dispatchCommand(if (next) "play" else "pause")
             }
         }
@@ -979,7 +1221,7 @@ class DynamicIslandOverlay(private val context: Context) {
         ctrlRow.addView(centerCtrls)
         ctrlRow.addView(rightTools)
 
-        // Panel Pengaturan Cepat (Opsional saat tombol ⚙ diketuk)
+        // Panel Pengaturan Cepat
         val settingsBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -997,7 +1239,7 @@ class DynamicIslandOverlay(private val context: Context) {
         valYText = yPair.second
         val xPair = buildStepperRow("Posisi Kiri/Kanan", { setOffsetXDp(getOffsetXDp() - 4) }, { setOffsetXDp(getOffsetXDp() + 4) })
         valXText = xPair.second
-        val wPair = buildStepperRow("Lebar Kapsul", { setPillWidthDp(getPillWidthDp() - 12) }, { setPillWidthDp(getPillWidthDp() + 12) })
+        val wPair = buildStepperRow("Lebar Kapsul", { setPillWidthDp(getPillWidthDp() - 8) }, { setPillWidthDp(getPillWidthDp() + 8) })
         valWText = wPair.second
 
         val modeRow = LinearLayout(context).apply {
@@ -1038,7 +1280,7 @@ class DynamicIslandOverlay(private val context: Context) {
         expanded.addView(settingsBox)
         expandedContent = expanded
 
-        shell.addView(compact)
+        shell.addView(compactWrap)
         shell.addView(expanded)
         root.addView(shell)
         return root
@@ -1048,7 +1290,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private fun setExpanded(expand: Boolean) {
         if (isExpanded == expand && morphAnimator == null) return
         val shell = islandShell ?: return
-        val compact = compactContent ?: return
+        val compact = compactWrapper ?: return
         val expanded = expandedContent ?: return
         val bg = shellBg ?: return
         val params = layoutParams ?: return
@@ -1057,6 +1299,7 @@ class DynamicIslandOverlay(private val context: Context) {
         isExpanded = expand
         if (!expand) showInlineSettings = false
 
+        widthAnimator?.cancel()
         morphAnimator?.cancel()
 
         val startW = shell.width.takeIf { it > 0 } ?: dp(getPillWidthDp())
@@ -1077,11 +1320,11 @@ class DynamicIslandOverlay(private val context: Context) {
                 View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             )
-            targetH = expanded.measuredHeight.coerceAtLeast(dp(168))
-            targetR = dp(34).toFloat()
+            targetH = expanded.measuredHeight.coerceAtLeast(dp(166))
+            targetR = dpF(32f)
             targetX = 0
 
-            compact.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(120L).withEndAction {
+            compact.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(110L).withEndAction {
                 if (isExpanded) compact.visibility = View.GONE
             }.start()
 
@@ -1093,16 +1336,16 @@ class DynamicIslandOverlay(private val context: Context) {
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .setStartDelay(70L)
-                .setDuration(240L)
+                .setStartDelay(65L)
+                .setDuration(230L)
                 .start()
         } else {
             targetW = dp(getPillWidthDp())
             targetH = dp(PILL_HEIGHT_DP)
-            targetR = dp(PILL_HEIGHT_DP / 2).toFloat()
+            targetR = dpF(PILL_HEIGHT_DP * 0.5f)
             targetX = dp(getOffsetXDp())
 
-            expanded.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(110L).withEndAction {
+            expanded.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(105L).withEndAction {
                 if (!isExpanded) {
                     expanded.visibility = View.GONE
                     settingsPanel?.visibility = View.GONE
@@ -1117,19 +1360,19 @@ class DynamicIslandOverlay(private val context: Context) {
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .setStartDelay(90L)
-                .setDuration(210L)
+                .setStartDelay(85L)
+                .setDuration(200L)
                 .start()
         }
 
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (expand) 420L else 360L
+            duration = if (expand) 400L else 350L
             interpolator = IosSpringInterpolator()
             addUpdateListener { va ->
                 val f = va.animatedValue as Float
                 val curW = (startW + (targetW - startW) * f).toInt().coerceAtLeast(dp(80))
                 val curH = (startH + (targetH - startH) * f).toInt().coerceAtLeast(dp(30))
-                val curR = (startR + (targetR - startR) * f).coerceAtLeast(dp(14).toFloat())
+                val curR = (startR + (targetR - startR) * f).coerceAtLeast(dpF(14f))
                 val curX = (startX + (targetX - startX) * f).toInt()
 
                 val lp = shell.layoutParams
@@ -1153,7 +1396,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 override fun onAnimationEnd(animation: Animator) {
                     morphAnimator = null
                     updateAllViews()
-                    restartTimersAndWaveforms()
+                    restartTimersAndAnimations()
                 }
             })
         }
@@ -1171,12 +1414,12 @@ class DynamicIslandOverlay(private val context: Context) {
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
         val startH = shell.height
-        val targetH = expanded.measuredHeight.coerceAtLeast(dp(168))
+        val targetH = expanded.measuredHeight.coerceAtLeast(dp(166))
         if (startH == targetH) return
 
         morphAnimator?.cancel()
         val animator = ValueAnimator.ofInt(startH, targetH).apply {
-            duration = 280L
+            duration = 260L
             interpolator = IosSpringInterpolator()
             addUpdateListener { va ->
                 val lp = shell.layoutParams
@@ -1202,11 +1445,10 @@ class DynamicIslandOverlay(private val context: Context) {
         expArtistView?.text = currentArtist
         applyArtworkDirect(pillArtView, currentArtwork)
         applyArtworkDirect(expArtView, currentArtwork)
-        pillWaveform?.setAccentColor(currentAccentColor)
-        expWaveform?.setAccentColor(currentAccentColor)
         updatePlayStateViews()
         updateLikeView()
-        updateProgressViews()
+        updateExpandedProgressOnly()
+        compactProgressBar?.syncState(currentPositionMs, currentDurationMs, isPlaying && !isExpanded)
         updateInlineSettingsLabels()
     }
 
@@ -1220,16 +1462,17 @@ class DynamicIslandOverlay(private val context: Context) {
             View.GONE
         }
         pillWaveform?.visibility = if (active) View.VISIBLE else View.GONE
+        compactProgressBar?.visibility = if (active) View.VISIBLE else View.GONE
     }
 
     private fun updatePlayStateViews() {
         expPlayPauseBtn?.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
-        // Efek artwork halus ala iOS: membesar normal saat play, mengecil 92% saat paused
         val artScale = if (isPlaying) 1.0f else 0.91f
         expArtView?.animate()?.scaleX(artScale)?.scaleY(artScale)?.setDuration(240L)?.start()
-        val waveColor = if (isPlaying) currentAccentColor else Color.parseColor("#6B7280")
-        pillWaveform?.setAccentColor(waveColor)
-        expWaveform?.setAccentColor(waveColor)
+        val accent = if (isPlaying) currentAccentColor else Color.parseColor("#8E8E93")
+        pillWaveform?.setAccentColor(accent)
+        expWaveform?.setAccentColor(accent)
+        compactProgressBar?.setAccentColor(accent)
     }
 
     private fun updateLikeView() {
@@ -1237,7 +1480,7 @@ class DynamicIslandOverlay(private val context: Context) {
         expLikeBtn?.setColorFilter(if (isLiked) Color.parseColor("#FF4D6D") else Color.parseColor("#D4D4D8"))
     }
 
-    private fun updateProgressViews() {
+    private fun updateExpandedProgressOnly() {
         val ratio = if (currentDurationMs > 0L) {
             (currentPositionMs.toFloat() / currentDurationMs.toFloat()).coerceIn(0f, 1f)
         } else {
@@ -1320,8 +1563,8 @@ class DynamicIslandOverlay(private val context: Context) {
             if (tiny != bitmap) tiny.recycle()
             if (bestScore < 0f) return DEFAULT_ACCENT
             Color.colorToHSV(bestColor, hsv)
-            hsv[1] = max(hsv[1], 0.55f).coerceAtMost(0.95f)
-            hsv[2] = max(hsv[2], 0.88f).coerceAtMost(1.0f)
+            hsv[1] = max(hsv[1], 0.55f).coerceAtMost(0.92f)
+            hsv[2] = max(hsv[2], 0.90f).coerceAtMost(1.0f)
             Color.HSVToColor(hsv)
         } catch (_: Exception) {
             DEFAULT_ACCENT
@@ -1438,7 +1681,7 @@ class DynamicIslandOverlay(private val context: Context) {
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, dp(radiusDp).toFloat())
+                outline.setRoundRect(0, 0, view.width, view.height, dpF(radiusDp.toFloat()))
             }
         }
     }
@@ -1446,7 +1689,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private fun roundedRect(fillColor: Int, radiusDp: Int, strokeColor: Int, strokeDp: Int): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radiusDp).toFloat()
+            cornerRadius = dpF(radiusDp.toFloat())
             setColor(fillColor)
             if (strokeDp > 0) {
                 setStroke(dp(strokeDp), strokeColor)
@@ -1455,5 +1698,5 @@ class DynamicIslandOverlay(private val context: Context) {
     }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
-    private fun dp(v: Float): Int = (v * context.resources.displayMetrics.density).toInt()
+    private fun dpF(v: Float): Float = v * context.resources.displayMetrics.density
 }
