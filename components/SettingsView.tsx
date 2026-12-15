@@ -1,55 +1,7 @@
 'use client';
 
 import React, { useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
-  Check,
-  Database,
-  Download,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  FastForward,
-  Gauge,
-  Globe,
-  Hand,
-  HardDrive,
-  Headphones,
-  Image as ImageIcon,
-  Info,
-  KeyRound,
-  Layers,
-  MessageCircle,
-  MessageSquareQuote,
-  Minus,
-  Moon,
-  MoonStar,
-  Music2,
-  Palette,
-  PauseCircle,
-  PictureInPicture2,
-  Plus,
-  Radio,
-  RotateCcw,
-  Search as SearchIcon,
-  Send,
-  Shapes,
-  SlidersHorizontal,
-  Sparkles,
-  SquareRoundCorner,
-  Sun,
-  Timer,
-  Trash2,
-  Type,
-  Upload,
-  Users,
-  VideoOff,
-  Waves,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, AlignCenter, AlignLeft, AlignRight, Check, Database, Download, ExternalLink, Eye, EyeOff, FastForward, Gauge, Globe, Hand, HardDrive, Headphones, Image as ImageIcon, Info, KeyRound, Layers, MessageCircle, MessageSquareQuote, Minus, Moon, MoonStar, Palette, PauseCircle, PictureInPicture2, Plus, Radio, RotateCcw, Search as SearchIcon, Send, Shapes, SlidersHorizontal, Sparkles, SquareRoundCorner, Sun, Timer, Trash2, Type, Upload, Users, VideoOff, Waves, X } from "lucide-react";
 import { useMusic } from './MusicProvider';
 import { LyricsSettingsPreview } from './SyncedLyricsView';
 import { EQUALIZER_PRESETS } from '@/lib/metrolist/statsEngine';
@@ -1996,7 +1948,7 @@ export function SettingsView() {
                     color: 'var(--m3-primary)',
                   }}
                 >
-                  <Music2 className="w-[18px] h-[18px]" />
+                  <svg className="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="#1877F2" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" /></svg>
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="text-[14.5px] font-semibold leading-snug">
