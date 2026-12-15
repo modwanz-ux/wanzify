@@ -319,8 +319,8 @@ npm run start
 
 
 <p>
-  <a href="https://t.me/modwanz"><img src="https://img.shields.io/badge/Saluran_Telegram-@username_anda-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Saluran Telegram" /></a>
-  <a href="https://whatsapp.com/channel/0029VbCTXxT0VycBrYm8cN3m"><img src="https://img.shields.io/badge/Saluran_WhatsApp-Nama_Saluran-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Saluran WhatsApp" /></a>
+  <a href="https://t.me/modwanz"><img src="https://img.shields.io/badge/Saluran_Telegram-@modwanz-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Saluran Telegram" /></a>
+  <a href="https://whatsapp.com/channel/0029VbCTXxT0VycBrYm8cN3m"><img src="https://img.shields.io/badge/Saluran_WhatsApp-modwanz-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Saluran WhatsApp" /></a>
   <a href="https://www.facebook.com/modwanz"><img src="https://img.shields.io/badge/Halaman_Facebook-Nama_Halaman-1877F2?style=for-the-badge&logo=facebook&logoColor=white" alt="Halaman Facebook" /></a>
 </p>
 
