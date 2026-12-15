@@ -998,6 +998,7 @@ class DynamicIslandOverlay(private val context: Context) {
     @SuppressLint("ClickableViewAccessibility")
     private fun buildRootView(): FrameLayout {
         val root = FrameLayout(context).apply {
+            setBackgroundColor(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
             setOnTouchListener { _, ev ->
@@ -1020,7 +1021,13 @@ class DynamicIslandOverlay(private val context: Context) {
 
         val shell = FrameLayout(context).apply {
             background = bg
-            elevation = dpF(12f)
+            elevation = 0f
+            translationZ = 0f
+            stateListAnimator = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                outlineAmbientShadowColor = Color.TRANSPARENT
+                outlineSpotShadowColor = Color.TRANSPARENT
+            }
             clipChildren = true
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
