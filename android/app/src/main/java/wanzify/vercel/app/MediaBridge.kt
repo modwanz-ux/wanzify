@@ -17,6 +17,9 @@ object MediaBridge {
     var onCommand: ((action: String, value: Long) -> Unit)? = null
 
     @Volatile
+    var onOpenCapsuleSettings: (() -> Unit)? = null
+
+    @Volatile
     var onWebIslandVisibilityChange: ((hideWebIsland: Boolean) -> Unit)? = null
 
     @Volatile

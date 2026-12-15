@@ -69,6 +69,30 @@ class MainActivity : AppCompatActivity() {
                 window.__wanzifyMediaHandlers = {};
                 window.__wanzifyLastState = 'none';
 
+                // Kirim baris lirik aktif ke Dynamic Island secara ringan (hanya saat berubah)
+                var __wanzifyLastLyric = '';
+                setInterval(function() {
+                    if (!window.WanzifyNative || !window.WanzifyNative.updateLyricLine) return;
+                    try {
+                        var activeEl = document.querySelector('[data-active-lyric="true"], [data-lyric-active="true"], .lyric-line-active');
+                        if (!activeEl) {
+                            var lyricRows = document.querySelectorAll('[data-lyric-index], [data-line-index]');
+                            for (var i = 0; i < lyricRows.length; i++) {
+                                var cls = lyricRows[i].className || '';
+                                if (typeof cls === 'string' && cls.indexOf('text-white') !== -1 && cls.indexOf('scale-') !== -1) {
+                                    activeEl = lyricRows[i];
+                                    break;
+                                }
+                            }
+                        }
+                        var txt = activeEl ? (activeEl.textContent || '').trim() : '';
+                        if (txt !== __wanzifyLastLyric) {
+                            __wanzifyLastLyric = txt;
+                            window.WanzifyNative.updateLyricLine(txt);
+                        }
+                    } catch (e) {}
+                }, 400);
+
                 // Tahan ikon Pengaturan (pojok kanan atas) 0.5 detik untuk buka Pengaturan Dynamic Island
                 var lpTimer = null;
                 document.addEventListener('touchstart', function(e) {
@@ -302,6 +326,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun updateLyricLine(line: String?) {
+            MediaBridge.service?.getDynamicIsland()?.updateLyricLine(line ?: "")
+        }
+
+        @JavascriptInterface
         fun openIslandSettings() {
             runOnUiThread { showDynamicIslandSettingsDialog() }
         }
@@ -369,10 +398,14 @@ class MainActivity : AppCompatActivity() {
                     super.onPageFinished(view, url)
                     view?.evaluateJavascript(visibilityAndMediaBridgeJs, null)
                     injectLayoutAndIslandState(view)
-                    MediaBridge.service?.getDynamicIsland()?.setAutoCutoutTopDp(lastAutoCutoutTopDp)
+                    MediaBridge.service?.getDynamicIsland()?.setAutoCutoutMetrics(lastAutoCutoutTopDp, 30)
                     MediaBridge.service?.syncDynamicIsland()
                 }
             }
+        }
+
+        MediaBridge.onOpenCapsuleSettings = {
+            runOnUiThread { showDynamicIslandSettingsDialog() }
         }
 
         MediaBridge.onCommand = { action, value ->
@@ -435,7 +468,7 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         MediaBridge.isAppInForeground = true
         hideStatusBarOnly()
-        MediaBridge.service?.getDynamicIsland()?.setAutoCutoutTopDp(lastAutoCutoutTopDp)
+        MediaBridge.service?.getDynamicIsland()?.setAutoCutoutMetrics(lastAutoCutoutTopDp, 30)
         MediaBridge.service?.syncDynamicIsland()
     }
 
@@ -600,7 +633,8 @@ class MainActivity : AppCompatActivity() {
                 10f
             }
             lastAutoCutoutTopDp = cameraTopDp.toInt()
-            MediaBridge.service?.getDynamicIsland()?.setAutoCutoutTopDp(lastAutoCutoutTopDp)
+            val cutoutWidthDp = if (topCutout != null) (topCutout.width() / density).toInt() else 30
+            MediaBridge.service?.getDynamicIsland()?.setAutoCutoutMetrics(lastAutoCutoutTopDp, cutoutWidthDp)
 
             // Area aman solid di atas header WANZIFY agar tidak ada konten yang bertabrakan dengan Dynamic Island
             val finalSafeTop = maxOf(safeTopDp, cameraTopDp + 42f)
