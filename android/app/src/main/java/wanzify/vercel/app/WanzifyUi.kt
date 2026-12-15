@@ -254,6 +254,7 @@ object WanzifyUi {
 
         val dp = activity.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
+        fun px(v: Float) = (v * dp).toInt()
         fun pxF(v: Float) = v * dp
 
         val rootPage = LinearLayout(activity).apply {
