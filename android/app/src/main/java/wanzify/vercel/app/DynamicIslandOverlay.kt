@@ -853,6 +853,12 @@ class DynamicIslandOverlay(private val context: Context) {
         mainHandler.post {
             if (isAttached && !isExpanded && getTextMode() == "lyrics") {
                 updateCompactContentAndLayout()
+                if (cleaned.isNotEmpty() && getEffectiveLyricGapDp() == 0) {
+                    pillTitleView?.let { tv ->
+                        tv.alpha = 0.45f
+                        tv.animate().alpha(1f).setDuration(150L).start()
+                    }
+                }
             }
         }
     }
