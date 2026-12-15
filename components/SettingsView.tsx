@@ -1956,7 +1956,7 @@ export function SettingsView() {
           <div className="rounded-[24px] metro-surface overflow-hidden divide-y divide-black/[0.06] dark:divide-white/[0.06]">
             {/* Saluran WhatsApp */}
             <a
-              href="https://whatsapp.com/channel/0029Vb7vOOyLY6cyTRQF1M06"
+              href="https://whatsapp.com/channel/0029VbCTXxT0VycBrYm8cN3m"
               target="_blank"
               rel="noopener noreferrer"
               className="w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
@@ -1973,7 +1973,7 @@ export function SettingsView() {
                     Saluran WhatsApp
                   </p>
                   <p className="text-[12.5px] opacity-60 truncate mt-0.5">
-                    whatsapp.com/channel/0029Vb7vOOyLY6cyTRQF1M06
+                    whatsapp.com/channel/0029VbCTXxT0VycBrYm8cN3m
                   </p>
                 </div>
               </div>
@@ -1982,7 +1982,7 @@ export function SettingsView() {
 
             {/* TikTok */}
             <a
-              href="https://www.tiktok.com/@sannforum.id"
+              href="https://www.facebook.com/modwanz"
               target="_blank"
               rel="noopener noreferrer"
               className="w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
@@ -2000,10 +2000,10 @@ export function SettingsView() {
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="text-[14.5px] font-semibold leading-snug">
-                    TikTok
+                    Halaman Facebook
                   </p>
                   <p className="text-[12.5px] opacity-60 truncate mt-0.5">
-                    @sannforum.id
+                    facebook.com/modwanz
                   </p>
                 </div>
               </div>
@@ -2012,7 +2012,7 @@ export function SettingsView() {
 
             {/* Telegram */}
             <a
-              href="https://t.me/sannnforums"
+              href="https://t.me/modwanz"
               target="_blank"
               rel="noopener noreferrer"
               className="w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors"
@@ -2026,10 +2026,10 @@ export function SettingsView() {
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="text-[14.5px] font-semibold leading-snug">
-                    Telegram
+                    Saluran Telegram
                   </p>
                   <p className="text-[12.5px] opacity-60 truncate mt-0.5">
-                    t.me/sannnforums
+                    t.me/modwanz
                   </p>
                 </div>
               </div>
