@@ -1938,7 +1938,7 @@ class DynamicIslandOverlay(private val context: Context) {
             else -> currentTitle
         }
 
-        if (active && gapDp > 0) {
+        if (active && textMode == "lyrics" && currentLyricLine.isNotBlank() && gapDp > 0) {
             // Bagi teks menjadi 2 bagian di kiri & kanan celah kamera depan
             val (leftPart, rightPart) = splitTextAroundCamera(displayPrimary)
             pillLeftTextCol?.visibility = View.VISIBLE

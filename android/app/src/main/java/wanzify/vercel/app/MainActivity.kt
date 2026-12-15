@@ -76,12 +76,23 @@ class MainActivity : AppCompatActivity() {
                     try {
                         var activeEl = document.querySelector('[data-active-lyric="true"], [data-lyric-active="true"], .lyric-line-active');
                         if (!activeEl) {
-                            var lyricRows = document.querySelectorAll('[data-lyric-index], [data-line-index]');
-                            for (var i = 0; i < lyricRows.length; i++) {
-                                var cls = lyricRows[i].className || '';
-                                if (typeof cls === 'string' && cls.indexOf('text-white') !== -1 && cls.indexOf('scale-') !== -1) {
-                                    activeEl = lyricRows[i];
-                                    break;
+                            // Cari baris lirik yang tidak di-blur / memiliki opasitas penuh di tampilan Synced Lyrics
+                            var candidates = document.querySelectorAll('p, div, span');
+                            for (var i = 0; i < candidates.length; i++) {
+                                var el = candidates[i];
+                                if (el.children.length > 0) continue;
+                                var cls = typeof el.className === 'string' ? el.className : '';
+                                if (
+                                    (cls.indexOf('blur-0') !== -1 || cls.indexOf('opacity-100') !== -1 || cls.indexOf('scale-105') !== -1 || cls.indexOf('scale-[1.0') !== -1) &&
+                                    cls.indexOf('blur-[') === -1 &&
+                                    cls.indexOf('opacity-4') === -1 &&
+                                    cls.indexOf('opacity-5') === -1
+                                ) {
+                                    var t = (el.textContent || '').trim();
+                                    if (t.length >= 2 && t.length <= 160 && t !== 'Playing' && t !== 'Lyrics' && t !== 'Queue' && t !== 'Share Card') {
+                                        activeEl = el;
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -91,7 +102,7 @@ class MainActivity : AppCompatActivity() {
                             window.WanzifyNative.updateLyricLine(txt);
                         }
                     } catch (e) {}
-                }, 400);
+                }, 300);
 
                 // Tahan ikon Pengaturan (pojok kanan atas) 0.5 detik untuk buka Pengaturan Dynamic Island
                 var lpTimer = null;

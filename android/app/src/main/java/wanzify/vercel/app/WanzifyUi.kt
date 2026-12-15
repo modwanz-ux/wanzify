@@ -454,7 +454,7 @@ object WanzifyUi {
                 prevCameraHole.visibility = View.GONE
                 prevRightText.visibility = View.GONE
             } else {
-                val hasGap = gapMode != "off" && gapDp > 0
+                val hasGap = textMode == "lyrics" && gapMode != "off" && gapDp > 0
                 prevLeftText.visibility = View.VISIBLE
                 if (hasGap) {
                     prevLeftText.text = if (textMode == "lyrics") "Baris lirik" else "WANZIFY"
