@@ -1991,7 +1991,7 @@ export function SettingsView() {
             {/* Subtle, balanced attribution matching Settings typography */}
             <div className="px-4 py-3">
               <p className="text-[11.5px] font-medium tracking-wide opacity-55">
-                POWERED BY modwanz
+                POWERED BY RIDWAN ZAELANI
               </p>
             </div>
           </div>
