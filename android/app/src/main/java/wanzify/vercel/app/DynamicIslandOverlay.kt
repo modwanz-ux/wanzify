@@ -576,6 +576,9 @@ class DynamicIslandOverlay(private val context: Context) {
     fun getTextMode(): String = prefs.getString(KEY_TEXT_MODE, "title") ?: "title"
     fun setTextMode(mode: String) {
         prefs.edit().putString(KEY_TEXT_MODE, mode).apply()
+        if (mode == "lyrics") {
+            MediaBridge.dispatchCommand("synclyrics")
+        }
         mainHandler.post {
             updateCompactContentAndLayout()
             onSettingsChanged?.invoke()
