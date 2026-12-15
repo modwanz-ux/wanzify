@@ -39,6 +39,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -46,6 +47,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: BackgroundWebView
     private var cutoutVarsJs: String = ""
+    private var hideWebIslandNow: Boolean = false
+    private var lastAutoCutoutTopDp: Int = 4
 
     private val visibilityAndMediaBridgeJs = """
         (function() {
@@ -65,13 +68,13 @@ class MainActivity : AppCompatActivity() {
                 window.__wanzifyMediaHandlers = {};
                 window.__wanzifyLastState = 'none';
 
-                // Tahan ikon Pengaturan (pojok kanan atas) 0.5 detik untuk buka Pengaturan Dynamic Island Overlay
+                // Tahan ikon Pengaturan (pojok kanan atas) 0.5 detik untuk buka Pengaturan Dynamic Island
                 var lpTimer = null;
                 document.addEventListener('touchstart', function(e) {
                     var btn = e.target && e.target.closest ? e.target.closest('button') : null;
                     if (!btn) return;
                     var rect = btn.getBoundingClientRect();
-                    if (rect.top < 150 && rect.right > window.innerWidth - 90) {
+                    if (rect.top < 170 && rect.right > window.innerWidth - 95) {
                         lpTimer = setTimeout(function() {
                             if (window.WanzifyNative && window.WanzifyNative.openIslandSettings) {
                                 window.WanzifyNative.openIslandSettings();
@@ -288,7 +291,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        enableEdgeToEdgeCutout()
+        enableImmersiveCutoutMode()
         requestNotificationPermissionIfNeeded()
         startBackgroundService()
 
@@ -339,17 +342,15 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     view?.evaluateJavascript(visibilityAndMediaBridgeJs, null)
-                    if (cutoutVarsJs.isNotEmpty()) {
-                        view?.evaluateJavascript(cutoutVarsJs, null)
-                    }
+                    injectLayoutAndIslandState(view)
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     view?.evaluateJavascript(visibilityAndMediaBridgeJs, null)
-                    if (cutoutVarsJs.isNotEmpty()) {
-                        view?.evaluateJavascript(cutoutVarsJs, null)
-                    }
+                    injectLayoutAndIslandState(view)
+                    MediaBridge.service?.getDynamicIsland()?.setAutoCutoutTopDp(lastAutoCutoutTopDp)
+                    MediaBridge.service?.syncDynamicIsland()
                 }
             }
         }
@@ -365,13 +366,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         MediaBridge.onWebIslandVisibilityChange = { hideWebIsland ->
+            hideWebIslandNow = hideWebIsland
             runOnUiThread {
-                val js = if (hideWebIsland) {
-                    "document.documentElement.classList.add('wanzify-hide-web-island');"
-                } else {
-                    "document.documentElement.classList.remove('wanzify-hide-web-island');"
-                }
-                webView.evaluateJavascript(js, null)
+                applyWebIslandVisibility(webView)
             }
         }
 
@@ -409,13 +406,70 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         MediaBridge.isAppInForeground = true
+        hideStatusBarOnly()
+        MediaBridge.service?.getDynamicIsland()?.setAutoCutoutTopDp(lastAutoCutoutTopDp)
         MediaBridge.service?.syncDynamicIsland()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideStatusBarOnly()
+        MediaBridge.service?.syncDynamicIsland()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideStatusBarOnly()
+        }
     }
 
     override fun onStop() {
         super.onStop()
         MediaBridge.isAppInForeground = false
         MediaBridge.service?.syncDynamicIsland()
+    }
+
+    private fun injectLayoutAndIslandState(view: WebView?) {
+        if (cutoutVarsJs.isNotEmpty()) {
+            view?.evaluateJavascript(cutoutVarsJs, null)
+        }
+        applyWebIslandVisibility(view)
+    }
+
+    private fun applyWebIslandVisibility(view: WebView?) {
+        val js = if (hideWebIslandNow) {
+            "document.documentElement.classList.add('wanzify-hide-web-island');"
+        } else {
+            "document.documentElement.classList.remove('wanzify-hide-web-island');"
+        }
+        view?.evaluateJavascript(js, null)
+    }
+
+    private fun enableImmersiveCutoutMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.parseColor("#09090B")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+
+        hideStatusBarOnly()
+    }
+
+    private fun hideStatusBarOnly() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        // Sembunyikan indikator jam, baterai, sinyal data, Wi-Fi, dan ikon notifikasi saat di dalam aplikasi
+        controller.hide(WindowInsetsCompat.Type.statusBars())
     }
 
     private fun promptOverlayPermissionOnce() {
@@ -425,8 +479,8 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putBoolean("overlay_prompt_shown", true).apply()
 
         AlertDialog.Builder(this)
-            .setTitle("Aktifkan Dynamic Island Latar Belakang")
-            .setMessage("Izinkan WANZIFY tampil di atas aplikasi lain agar Dynamic Island tetap muncul, bisa diklik, diatur, dan disembunyikan saat lagu diputar di latar belakang.")
+            .setTitle("Aktifkan Dynamic Island")
+            .setMessage("Izinkan WANZIFY tampil di atas aplikasi lain agar Dynamic Island berada tepat di belakang kamera baik di dalam aplikasi maupun di latar belakang.")
             .setPositiveButton("Izinkan") { _, _ -> openOverlayPermissionSettings() }
             .setNegativeButton("Nanti", null)
             .show()
@@ -460,7 +514,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val enableSwitch = Switch(this).apply {
-            text = "Aktifkan Dynamic Island Overlay"
+            text = "Aktifkan Dynamic Island"
             isChecked = island.isEnabled()
             setOnCheckedChangeListener { _, checked -> island.setEnabled(checked) }
         }
@@ -475,19 +529,19 @@ class MainActivity : AppCompatActivity() {
         val radioGroup = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
         }
-        val rbBg = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "Latar Belakang"
-        }
         val rbAlways = RadioButton(this).apply {
             id = View.generateViewId()
             text = "Selalu Tampil"
         }
-        radioGroup.addView(rbBg)
+        val rbBg = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Latar Belakang"
+        }
         radioGroup.addView(rbAlways)
-        radioGroup.check(if (island.getMode() == "always") rbAlways.id else rbBg.id)
+        radioGroup.addView(rbBg)
+        radioGroup.check(if (island.getMode() == "background") rbBg.id else rbAlways.id)
         radioGroup.setOnCheckedChangeListener { _, checkedId ->
-            island.setMode(if (checkedId == rbAlways.id) "always" else "background")
+            island.setMode(if (checkedId == rbBg.id) "background" else "always")
         }
         container.addView(radioGroup)
 
@@ -515,7 +569,7 @@ class MainActivity : AppCompatActivity() {
 
         addSlider("Posisi Atas/Bawah (Y)", 0, 100, island.getOffsetYDp()) { island.setOffsetYDp(it) }
         addSlider("Posisi Kiri/Kanan (X)", -100, 100, island.getOffsetXDp()) { island.setOffsetXDp(it) }
-        addSlider("Lebar Kapsul", 140, 320, island.getPillWidthDp()) { island.setPillWidthDp(it) }
+        addSlider("Lebar Kapsul", 136, 320, island.getPillWidthDp()) { island.setPillWidthDp(it) }
 
         if (!Settings.canDrawOverlays(this)) {
             val permBtn = Button(this).apply {
@@ -545,28 +599,10 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun enableEdgeToEdgeCutout() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.parseColor("#09090B")
-
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        }
-    }
-
     private fun setupCutoutInsetsObserver() {
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            val statusBarTopPx = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            val statusBarTopPx = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars()).top
             val navBottomPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
             val imeBottomPx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
             val bottomMarginPx = maxOf(navBottomPx, imeBottomPx)
@@ -581,8 +617,20 @@ class MainActivity : AppCompatActivity() {
             val safeTopPx = maxOf(statusBarTopPx, cutout?.safeInsetTop ?: 0)
             val safeTopDp = safeTopPx / density
 
-            // Tempatkan Dynamic Island web tepat di bawah batas status bar agar 100% bisa diklik
-            val islandTopDp = safeTopDp + 8f
+            val topCutout = cutout?.boundingRects?.firstOrNull {
+                it.top <= safeTopPx + 120 && it.height() > 0
+            }
+
+            val cameraTopDp = if (topCutout != null) {
+                maxOf(2f, (topCutout.top / density) - 2f)
+            } else {
+                4f
+            }
+            lastAutoCutoutTopDp = cameraTopDp.toInt()
+            MediaBridge.service?.getDynamicIsland()?.setAutoCutoutTopDp(lastAutoCutoutTopDp)
+
+            // Jarak aman agar header WANZIFY tidak tertimpa Dynamic Island di area kamera
+            val finalSafeTop = maxOf(safeTopDp, cameraTopDp + 38f)
 
             cutoutVarsJs = String.format(
                 Locale.US,
@@ -595,11 +643,11 @@ class MainActivity : AppCompatActivity() {
                     root.style.setProperty('--wanzify-island-top', '%.1fpx');
                 })();
                 """.trimIndent(),
-                safeTopDp,
-                islandTopDp
+                finalSafeTop,
+                cameraTopDp
             )
 
-            webView.evaluateJavascript(cutoutVarsJs, null)
+            injectLayoutAndIslandState(webView)
             insets
         }
         ViewCompat.requestApplyInsets(rootContainer)
