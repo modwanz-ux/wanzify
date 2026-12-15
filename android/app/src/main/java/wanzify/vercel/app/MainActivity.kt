@@ -511,12 +511,10 @@ class MainActivity : AppCompatActivity() {
         if (prefs.getBoolean("overlay_prompt_shown", false)) return
         prefs.edit().putBoolean("overlay_prompt_shown", true).apply()
 
-        AlertDialog.Builder(this)
-            .setTitle("Aktifkan Dynamic Island")
-            .setMessage("Izinkan WANZIFY tampil di atas aplikasi lain agar Dynamic Island bergaya iPhone tampil tepat di area kamera baik saat membuka aplikasi maupun di latar belakang.")
-            .setPositiveButton("Izinkan") { _, _ -> openOverlayPermissionSettings() }
-            .setNegativeButton("Nanti", null)
-            .show()
+        WanzifyUi.showOverlayPermissionDialog(
+            activity = this,
+            onAllow = { openOverlayPermissionSettings() }
+        )
     }
 
     private fun openOverlayPermissionSettings() {
@@ -527,14 +525,14 @@ class MainActivity : AppCompatActivity() {
             )
             startActivity(intent)
         } catch (_: Exception) {
-            Toast.makeText(this, "Buka Setelan HP > Aplikasi > WANZIFY > Tampil di atas aplikasi lain", Toast.LENGTH_LONG).show()
+            WanzifyUi.showToast(this, "Izin Overlay Diperlukan", "Buka Setelan HP > Aplikasi > WANZIFY > Tampil di atas aplikasi lain", hostActivity = this)
         }
     }
 
     private fun showDynamicIslandSettingsDialog() {
         val island = MediaBridge.service?.getDynamicIsland() ?: run {
             startBackgroundService()
-            Toast.makeText(this, "Menyiapkan Dynamic Island, coba tahan ⚙️ lagi...", Toast.LENGTH_SHORT).show()
+            WanzifyUi.showToast(this, "Menyiapkan Dynamic Island", "Tunggu sebentar lalu tahan ikon ⚙️ kembali", hostActivity = this)
             return
         }
 
@@ -628,7 +626,7 @@ class MainActivity : AppCompatActivity() {
             }
             .setNeutralButton("Reset") { _, _ ->
                 island.resetPreferences()
-                Toast.makeText(this, "Posisi Dynamic Island direset", Toast.LENGTH_SHORT).show()
+                WanzifyUi.showToast(this, "Posisi Direset", "Dynamic Island kembali ke posisi default kamera", hostActivity = this)
             }
             .setNegativeButton("Tutup", null)
             .show()

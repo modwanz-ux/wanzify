@@ -575,11 +575,13 @@ class DynamicIslandOverlay(private val context: Context) {
         showInlineSettings = false
         detach()
         MediaBridge.onWebIslandVisibilityChange?.invoke(true)
-        Toast.makeText(
-            context,
-            "Dynamic Island disembunyikan (tahan ikon ⚙️ di WANZIFY untuk memunculkan lagi)",
-            Toast.LENGTH_SHORT
-        ).show()
+        WanzifyUi.showToast(
+            context = context,
+            title = "Dynamic Island Disembunyikan",
+            subtitle = "Tahan ikon ⚙️ di WANZIFY untuk menampilkan kembali",
+            actionLabel = "Batal",
+            onAction = { restoreAndShow() }
+        )
     }
 
     /** Penyesuaian otomatis saat orientasi layar berubah (Portrait <-> Landscape) */
@@ -1509,7 +1511,11 @@ class DynamicIslandOverlay(private val context: Context) {
         val btnResetPos = chipButton("Reset") { resetPreferences() }
         val btnDisable = chipButton("Matikan") {
             setEnabled(false)
-            Toast.makeText(context, "Dynamic Island dimatikan", Toast.LENGTH_SHORT).show()
+            WanzifyUi.showToast(
+                context = context,
+                title = "Dynamic Island Dimatikan",
+                subtitle = "Tahan ikon ⚙️ di WANZIFY untuk mengaktifkan kembali"
+            )
         }
         btnDisable.setTextColor(Color.parseColor("#F87171"))
 

@@ -297,25 +297,13 @@ class BackgroundAudioService : Service() {
                 pushPlaybackState()
                 refreshNotification()
                 MediaBridge.dispatchCommand("pause")
-                Toast.makeText(
-                    applicationContext,
-                    "Sleep timer selesai — musik dijeda",
-                    Toast.LENGTH_SHORT
-                ).show()
+                WanzifyUi.showToast(applicationContext, "Sleep Timer Selesai", "Pemutaran musik dijeda otomatis")
             }
             sleepRunnable = task
             mainHandler.postDelayed(task, sleepTimerMinutes * 60_000L)
-            Toast.makeText(
-                applicationContext,
-                "Sleep timer aktif: $sleepTimerMinutes menit",
-                Toast.LENGTH_SHORT
-            ).show()
+            WanzifyUi.showToast(applicationContext, "Sleep Timer Aktif", "Musik berhenti otomatis dalam $sleepTimerMinutes menit")
         } else {
-            Toast.makeText(
-                applicationContext,
-                "Sleep timer dinonaktifkan",
-                Toast.LENGTH_SHORT
-            ).show()
+            WanzifyUi.showToast(applicationContext, "Sleep Timer Nonaktif", "Pemutaran musik berlanjut tanpa batas waktu")
         }
 
         pushPlaybackState()
