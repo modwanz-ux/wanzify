@@ -230,6 +230,25 @@ class MainActivity : AppCompatActivity() {
                             );
                             if (likeBtn) likeBtn.click();
                             window.dispatchEvent(new CustomEvent('wanzify-toggle-like'));
+                        } else if (action === 'opennowplaying') {
+                            var npTrigger = document.querySelector(
+                                '[aria-label*="now playing" i], [aria-label*="expand player" i], [aria-label*="open player" i]'
+                            );
+                            if (npTrigger && npTrigger.offsetParent !== null) {
+                                npTrigger.click();
+                            } else {
+                                var candidates = document.querySelectorAll('button, [role="button"], div[class*="cursor-pointer"]');
+                                for (var i = 0; i < candidates.length; i++) {
+                                    var el = candidates[i];
+                                    if (!el.offsetParent) continue;
+                                    var r = el.getBoundingClientRect();
+                                    if (r.top > window.innerHeight - 175 && r.bottom < window.innerHeight - 50 && r.width > 120 && r.height >= 42 && r.height <= 96) {
+                                        el.click();
+                                        break;
+                                    }
+                                }
+                            }
+                            window.dispatchEvent(new CustomEvent('wanzify-open-now-playing'));
                         }
                     } catch (e) {}
                 };
@@ -408,6 +427,7 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         hideStatusBarOnly()
         ViewCompat.requestApplyInsets(rootContainer)
+        MediaBridge.service?.getDynamicIsland()?.onConfigurationChanged()
         MediaBridge.service?.syncDynamicIsland()
     }
 
@@ -423,6 +443,12 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         hideStatusBarOnly()
         MediaBridge.service?.syncDynamicIsland()
+        if (MediaBridge.pendingOpenNowPlaying) {
+            MediaBridge.pendingOpenNowPlaying = false
+            webView.postDelayed({
+                MediaBridge.dispatchCommand("opennowplaying")
+            }, 120L)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -574,8 +600,10 @@ class MainActivity : AppCompatActivity() {
             container.addView(sb)
         }
 
-        addSlider("Posisi Atas/Bawah (Y)", 0, 100, island.getOffsetYDp()) { island.setOffsetYDp(it) }
-        addSlider("Posisi Kiri/Kanan (X)", -100, 100, island.getOffsetXDp()) { island.setOffsetXDp(it) }
+        val maxYDp = ((resources.displayMetrics.heightPixels / dp).toInt() - 88).coerceAtLeast(120)
+        val maxXDp = ((resources.displayMetrics.widthPixels / dp).toInt() / 2 - 70).coerceAtLeast(60)
+        addSlider("Posisi Atas/Bawah (Y)", 4, maxYDp, island.getOffsetYDp()) { island.setOffsetYDp(it) }
+        addSlider("Posisi Kiri/Kanan (X)", -maxXDp, maxXDp, island.getOffsetXDp()) { island.setOffsetXDp(it) }
         addSlider("Lebar Kapsul", 136, 260, island.getPillWidthDp()) { island.setPillWidthDp(it) }
 
         if (!Settings.canDrawOverlays(this)) {

@@ -8,6 +8,9 @@ object MediaBridge {
     var isAppInForeground: Boolean = true
 
     @Volatile
+    var pendingOpenNowPlaying: Boolean = false
+
+    @Volatile
     var onCommand: ((action: String, value: Long) -> Unit)? = null
 
     @Volatile

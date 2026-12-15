@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -96,6 +97,13 @@ class BackgroundAudioService : Service() {
     }
 
     fun getDynamicIsland(): DynamicIslandOverlay = dynamicIsland
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::dynamicIsland.isInitialized) {
+            dynamicIsland.onConfigurationChanged()
+        }
+    }
 
     fun syncDynamicIsland() {
         dynamicIsland.syncVisibility()
