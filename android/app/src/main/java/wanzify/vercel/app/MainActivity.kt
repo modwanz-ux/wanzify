@@ -111,6 +111,7 @@ class MainActivity : AppCompatActivity() {
                     window.__wanzifyLastState = state || 'none';
                     if (!window.WanzifyNative) return;
                     try {
+                        if (window.__wanzifyOnPlaybackState) { window.__wanzifyOnPlaybackState(String(state || 'none')); }
                         window.WanzifyNative.updatePlaybackState(String(state || 'none'));
                     } catch (e) {}
                 }
@@ -121,6 +122,7 @@ class MainActivity : AppCompatActivity() {
                         var dur = Number(pos.duration) || 0;
                         var cur = Number(pos.position) || 0;
                         var rate = Number(pos.playbackRate) || 1;
+                        if (window.__wanzifyOnPositionState) { window.__wanzifyOnPositionState(cur, dur, rate); }
                         window.WanzifyNative.updatePosition(cur * 1000, dur * 1000, rate);
                     } catch (e) {}
                 }
@@ -174,7 +176,7 @@ class MainActivity : AppCompatActivity() {
                     };
                 })();
 
-                // 2. Mesin Lirik Real-Time (Intercept API + Auto Fetch YTMusic/LRCLIB)
+                // 2. Mesin Lirik Real-Time (MediaSession Clock + Audio Element + DOM Sync)
                 (function() {
                     if (window.__wanzifyLyricsEngineInstalled) return;
                     window.__wanzifyLyricsEngineInstalled = true;
@@ -183,6 +185,53 @@ class MainActivity : AppCompatActivity() {
                     window.__wanzifyLastTrackKey = '';
                     window.__wanzifyLastMetaTitle = '';
                     window.__wanzifyLastMetaArtist = '';
+
+                    // Jam pemutaran presisi tinggi (sinkron dengan MediaSession & Audio)
+                    window.__wanzifyClock = {
+                        baseSec: 0,
+                        anchorMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+                        rate: 1,
+                        playing: false
+                    };
+
+                    function nowMs() {
+                        return (typeof performance !== 'undefined' ? performance.now() : Date.now());
+                    }
+
+                    function getLivePlaybackSec() {
+                        var aud = window.__wanzifyActiveAudio || document.querySelector('audio');
+                        if (aud && typeof aud.currentTime === 'number' && isFinite(aud.currentTime) && aud.currentTime > 0) {
+                            return aud.currentTime;
+                        }
+                        var c = window.__wanzifyClock;
+                        if (!c.playing) return c.baseSec;
+                        var elapsedSec = Math.max(0, (nowMs() - c.anchorMs) / 1000);
+                        return c.baseSec + elapsedSec * (c.rate || 1);
+                    }
+
+                    window.__wanzifyOnPlaybackState = function(st) {
+                        var c = window.__wanzifyClock;
+                        var cur = getLivePlaybackSec();
+                        c.baseSec = cur;
+                        c.anchorMs = nowMs();
+                        c.playing = (st === 'playing');
+                        if (c.playing && window.__wanzifyParsedLyrics.length > 0) {
+                            window.__wanzifySyncLyricsAtTime(cur);
+                        }
+                    };
+
+                    window.__wanzifyOnPositionState = function(curSec, durSec, rate) {
+                        var c = window.__wanzifyClock;
+                        c.baseSec = Math.max(0, Number(curSec) || 0);
+                        c.anchorMs = nowMs();
+                        c.rate = (Number(rate) > 0) ? Number(rate) : 1;
+                        if (window.__wanzifyLastState === 'playing') {
+                            c.playing = true;
+                        }
+                        if (window.__wanzifyParsedLyrics.length > 0) {
+                            window.__wanzifySyncLyricsAtTime(c.baseSec);
+                        }
+                    };
 
                     function parseLrcText(lrc) {
                         if (!lrc || typeof lrc !== 'string') return [];
@@ -263,9 +312,7 @@ class MainActivity : AppCompatActivity() {
                                 parsed = normalizeLinesArray(data.lyrics.lines);
                             } else if (typeof data.plainLyrics === 'string' && data.plainLyrics.trim()) {
                                 var plainRows = data.plainLyrics.split(/\r?\n/).map(function(s) { return s.trim(); }).filter(Boolean);
-                                var aud = window.__wanzifyActiveAudio || document.querySelector('audio');
-                                var dur = (aud && aud.duration && isFinite(aud.duration) && aud.duration > 10) ? aud.duration : (plainRows.length * 3.5);
-                                var step = dur / Math.max(1, plainRows.length);
+                                var step = 3.5;
                                 for (var k = 0; k < plainRows.length; k++) {
                                     parsed.push({ timeSec: k * step, text: plainRows[k] });
                                 }
@@ -274,9 +321,7 @@ class MainActivity : AppCompatActivity() {
 
                         if (parsed.length > 0) {
                             window.__wanzifyParsedLyrics = parsed;
-                            var activeAud = window.__wanzifyActiveAudio || document.querySelector('audio');
-                            var curTime = activeAud ? (Number(activeAud.currentTime) || 0) : 0;
-                            window.__wanzifySyncLyricsAtTime(curTime);
+                            window.__wanzifySyncLyricsAtTime(getLivePlaybackSec());
                             return true;
                         }
                         return false;
@@ -335,6 +380,8 @@ class MainActivity : AppCompatActivity() {
                         window.__wanzifyLastTrackKey = key;
                         window.__wanzifyParsedLyrics = [];
                         window.__wanzifyLastSentLyric = '';
+                        window.__wanzifyClock.baseSec = 0;
+                        window.__wanzifyClock.anchorMs = nowMs();
                         if (window.WanzifyNative && window.WanzifyNative.updateLyricLine) {
                             window.WanzifyNative.updateLyricLine('');
                         }
@@ -342,13 +389,10 @@ class MainActivity : AppCompatActivity() {
                         setTimeout(function() {
                             if (window.__wanzifyLastTrackKey !== key || window.__wanzifyParsedLyrics.length > 0) return;
                             if (!rawFetch) return;
-                            var aud = window.__wanzifyActiveAudio || document.querySelector('audio');
-                            var dur = (aud && aud.duration && isFinite(aud.duration)) ? Math.round(aud.duration) : 0;
                             var q = '/api/music/lyrics?__wanzify_bg=1&title=' + encodeURIComponent(t) +
                                     '&track=' + encodeURIComponent(t) +
                                     '&artist=' + encodeURIComponent(a) +
                                     '&q=' + encodeURIComponent(t + ' ' + a);
-                            if (dur > 0) q += '&duration=' + dur;
 
                             rawFetch(q).then(function(res) {
                                 return res.ok ? res.json() : null;
@@ -362,7 +406,7 @@ class MainActivity : AppCompatActivity() {
                                     fetchFromLrclib(t, a, key);
                                 }
                             });
-                        }, 550);
+                        }, 450);
                     };
 
                     function sendLyricIfChanged(txt) {
@@ -385,7 +429,6 @@ class MainActivity : AppCompatActivity() {
                                 break;
                             }
                         }
-                        // Jika lagu masih di intro sebelum baris pertama, tampilkan baris pertama sebagai pratinjau
                         if (!found && lines.length > 0 && curSec < lines[0].timeSec) {
                             found = lines[0].text;
                         }
@@ -395,17 +438,38 @@ class MainActivity : AppCompatActivity() {
                     window.__wanzifyForceSyncLyrics = function() {
                         window.__wanzifyLastSentLyric = '';
                         if (window.__wanzifyParsedLyrics.length > 0) {
-                            var aud = window.__wanzifyActiveAudio || document.querySelector('audio');
-                            window.__wanzifySyncLyricsAtTime(aud ? (Number(aud.currentTime) || 0) : 0);
+                            window.__wanzifySyncLyricsAtTime(getLivePlaybackSec());
                         } else if (window.__wanzifyLastMetaTitle) {
                             window.__wanzifyLastTrackKey = '';
                             window.__wanzifyEnsureLyricsForTrack(window.__wanzifyLastMetaTitle, window.__wanzifyLastMetaArtist);
                         }
                     };
 
+                    // Loop 250ms: Prioritaskan baris aktif di layar SyncedLyrics jika terbuka, atau gunakan jam MediaSession
                     setInterval(function() {
                         try {
                             var activeEl = document.querySelector('[data-active-lyric="true"], [data-lyric-active="true"], .lyric-line-active');
+                            if (!activeEl) {
+                                var nodes = document.querySelectorAll('div, p, button, li');
+                                for (var i = 0; i < nodes.length; i++) {
+                                    var el = nodes[i];
+                                    var cls = typeof el.className === 'string' ? el.className : '';
+                                    if (!cls) continue;
+                                    if (
+                                        (cls.indexOf('blur-0') !== -1 && cls.indexOf('blur-[') === -1) ||
+                                        cls.indexOf('scale-105') !== -1 ||
+                                        cls.indexOf('scale-[1.0') !== -1
+                                    ) {
+                                        var cand = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                                        if (cand.length >= 2 && cand.length <= 160 &&
+                                            cand !== 'Playing' && cand !== 'Lyrics' && cand !== 'Queue' && cand !== 'Share Card') {
+                                            activeEl = el;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
                             if (activeEl) {
                                 var domTxt = (activeEl.innerText || activeEl.textContent || '').replace(/\s+/g, ' ').trim();
                                 if (domTxt) {
@@ -413,12 +477,12 @@ class MainActivity : AppCompatActivity() {
                                     return;
                                 }
                             }
-                            var aud = window.__wanzifyActiveAudio || document.querySelector('audio');
-                            if (aud && window.__wanzifyParsedLyrics.length > 0) {
-                                window.__wanzifySyncLyricsAtTime(Number(aud.currentTime) || 0);
+
+                            if (window.__wanzifyParsedLyrics && window.__wanzifyParsedLyrics.length > 0) {
+                                window.__wanzifySyncLyricsAtTime(getLivePlaybackSec());
                             }
                         } catch (e) {}
-                    }, 350);
+                    }, 250);
                 })();
 
                 var ms = navigator.mediaSession;
