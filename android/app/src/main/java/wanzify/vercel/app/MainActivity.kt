@@ -529,107 +529,45 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openAccessibilitySettings() {
+        try {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            startActivity(intent)
+            WanzifyUi.showToast(
+                context = this,
+                title = "Aktifkan WANZIFY di Aksesibilitas",
+                subtitle = "Pilih Aplikasi yang diunduh > WANZIFY Dynamic Island > Aktifkan",
+                durationMs = 4500L,
+                hostActivity = this
+            )
+        } catch (_: Exception) {
+            WanzifyUi.showToast(
+                context = this,
+                title = "Buka Setelan Aksesibilitas",
+                subtitle = "Setelan HP > Aksesibilitas > Aplikasi yang diunduh > WANZIFY",
+                hostActivity = this
+            )
+        }
+    }
+
     private fun showDynamicIslandSettingsDialog() {
         val island = MediaBridge.service?.getDynamicIsland() ?: run {
             startBackgroundService()
-            WanzifyUi.showToast(this, "Menyiapkan Dynamic Island", "Tunggu sebentar lalu tahan ikon ⚙️ kembali", hostActivity = this)
+            WanzifyUi.showToast(
+                context = this,
+                title = "Menyiapkan Dynamic Island",
+                subtitle = "Tunggu sebentar lalu tahan ikon ⚙️ kembali",
+                hostActivity = this
+            )
             return
         }
 
-        val dp = resources.displayMetrics.density
-        fun px(v: Int) = (v * dp).toInt()
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(px(20), px(12), px(20), px(8))
-        }
-
-        val enableSwitch = Switch(this).apply {
-            text = "Aktifkan Dynamic Island"
-            isChecked = island.isEnabled()
-            setOnCheckedChangeListener { _, checked -> island.setEnabled(checked) }
-        }
-        container.addView(enableSwitch)
-
-        val modeLabel = TextView(this).apply {
-            text = "Mode Tampil:"
-            setPadding(0, px(12), 0, px(4))
-        }
-        container.addView(modeLabel)
-
-        val radioGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-        }
-        val rbAlways = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "Selalu Tampil"
-        }
-        val rbBg = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "Latar Belakang"
-        }
-        radioGroup.addView(rbAlways)
-        radioGroup.addView(rbBg)
-        radioGroup.check(if (island.getMode() == "background") rbBg.id else rbAlways.id)
-        radioGroup.setOnCheckedChangeListener { _, checkedId ->
-            island.setMode(if (checkedId == rbBg.id) "background" else "always")
-        }
-        container.addView(radioGroup)
-
-        fun addSlider(title: String, minVal: Int, maxVal: Int, currentVal: Int, onChange: (Int) -> Unit) {
-            val lbl = TextView(this).apply {
-                text = "$title: ${currentVal}dp"
-                setPadding(0, px(10), 0, px(2))
-            }
-            val sb = SeekBar(this).apply {
-                max = maxVal - minVal
-                progress = (currentVal - minVal).coerceIn(0, maxVal - minVal)
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                        val actual = minVal + progress
-                        lbl.text = "$title: ${actual}dp"
-                        if (fromUser) onChange(actual)
-                    }
-                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-                })
-            }
-            container.addView(lbl)
-            container.addView(sb)
-        }
-
-        val maxYDp = ((resources.displayMetrics.heightPixels / dp).toInt() - 88).coerceAtLeast(120)
-        val maxXDp = ((resources.displayMetrics.widthPixels / dp).toInt() / 2 - 70).coerceAtLeast(60)
-        addSlider("Posisi Atas/Bawah (Y)", 4, maxYDp, island.getOffsetYDp()) { island.setOffsetYDp(it) }
-        addSlider("Posisi Kiri/Kanan (X)", -maxXDp, maxXDp, island.getOffsetXDp()) { island.setOffsetXDp(it) }
-        addSlider("Lebar Kapsul", 136, 260, island.getPillWidthDp()) { island.setPillWidthDp(it) }
-
-        if (!Settings.canDrawOverlays(this)) {
-            val permBtn = Button(this).apply {
-                text = "Beri Izin Tampil di Atas Aplikasi Lain"
-                setOnClickListener { openOverlayPermissionSettings() }
-            }
-            container.addView(permBtn)
-        }
-
-        val scroll = ScrollView(this).apply { addView(container) }
-
-        AlertDialog.Builder(this)
-            .setTitle("Pengaturan Dynamic Island")
-            .setView(scroll)
-            .setPositiveButton("Tampilkan Sekarang") { _, _ ->
-                if (!Settings.canDrawOverlays(this)) {
-                    openOverlayPermissionSettings()
-                } else {
-                    island.restoreAndShow()
-                }
-            }
-            .setNeutralButton("Reset") { _, _ ->
-                island.resetPreferences()
-                WanzifyUi.showToast(this, "Posisi Direset", "Dynamic Island kembali ke posisi default kamera", hostActivity = this)
-            }
-            .setNegativeButton("Tutup", null)
-            .show()
+        WanzifyUi.showDynamicIslandSettingsDialog(
+            activity = this,
+            island = island,
+            onRequestOverlayPermission = { openOverlayPermissionSettings() },
+            onRequestAccessibilityPermission = { openAccessibilitySettings() }
+        )
     }
 
     private fun setupCutoutInsetsObserver() {

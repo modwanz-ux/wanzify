@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Memungkinkan Dynamic Island WANZIFY tampil di depan indikator baterai, sinyal, dan status bar. WANZIFY tidak membaca atau mengumpulkan isi layar Anda.</string>
+</resources>

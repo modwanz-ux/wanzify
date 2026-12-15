@@ -353,6 +353,8 @@ class DynamicIslandOverlay(private val context: Context) {
     private var morphAnimator: ValueAnimator? = null
     private var widthAnimator: ValueAnimator? = null
 
+    private var attachedWindowManager: WindowManager? = null
+    private var usingAccessibilityLayer = false
     private var isAttached = false
     private var isExpanded = false
     private var showInlineSettings = false
@@ -473,6 +475,17 @@ class DynamicIslandOverlay(private val context: Context) {
         compactProgressBar?.setProgressRatio(ratio)
         expProgressBar?.progressRatio = ratio
         updateTimeLabelsIfChanged(livePos, currentDurationMs)
+    }
+
+    fun isAboveStatusBarActive(): Boolean = MediaBridge.accessibilityService != null
+
+    fun onOverlayLayerChanged() {
+        mainHandler.post {
+            if (isAttached) {
+                detach()
+            }
+            syncVisibility()
+        }
     }
 
     fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, true)
@@ -698,7 +711,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
     fun syncVisibility() {
         mainHandler.post {
-            val canDraw = Settings.canDrawOverlays(context)
+            val canDraw = isAboveStatusBarActive() || Settings.canDrawOverlays(context)
             val enabled = isEnabled()
             val mode = getMode()
             val inForeground = MediaBridge.isAppInForeground
@@ -715,6 +728,9 @@ class DynamicIslandOverlay(private val context: Context) {
             MediaBridge.onWebIslandVisibilityChange?.invoke(hideWebIsland)
 
             if (shouldShow) {
+                if (isAttached && usingAccessibilityLayer != isAboveStatusBarActive()) {
+                    detach()
+                }
                 attachIfNeeded()
                 applyLayoutParams()
                 restartTimersAndAnimations()
@@ -757,9 +773,18 @@ class DynamicIslandOverlay(private val context: Context) {
     private fun attachIfNeeded() {
         if (isAttached) return
         val view = buildRootView()
-        val params = createLayoutParams()
+        val accSvc = MediaBridge.accessibilityService
+        val useAcc = (accSvc != null)
+        val targetWm = if (useAcc) {
+            accSvc!!.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        } else {
+            windowManager
+        }
+        val params = createLayoutParams(useAcc)
         try {
-            windowManager.addView(view, params)
+            targetWm.addView(view, params)
+            attachedWindowManager = targetWm
+            usingAccessibilityLayer = useAcc
             rootFrame = view
             layoutParams = params
             lastAppliedX = params.x
@@ -798,7 +823,7 @@ class DynamicIslandOverlay(private val context: Context) {
         isDragging = false
         if (!isAttached) return
         try {
-            rootFrame?.let { windowManager.removeView(it) }
+            rootFrame?.let { (attachedWindowManager ?: windowManager).removeView(it) }
         } catch (_: Exception) {
             // ignore
         }
@@ -806,6 +831,8 @@ class DynamicIslandOverlay(private val context: Context) {
         islandShell = null
         shellBg = null
         layoutParams = null
+        attachedWindowManager = null
+        usingAccessibilityLayer = false
         compactWrapper = null
         expandedContent = null
         settingsPanel = null
@@ -898,7 +925,7 @@ class DynamicIslandOverlay(private val context: Context) {
     }
 
     private fun clampCompactY(px: Int): Int {
-        val minY = dp(4)
+        val minY = 0
         // Jaga jarak aman 52dp dari bawah agar tidak bentrok dengan bar navigasi sistem Android
         val maxY = (screenHeightPx() - dp(PILL_HEIGHT_DP) - dp(52)).coerceAtLeast(minY)
         return px.coerceIn(minY, maxY)
@@ -910,17 +937,23 @@ class DynamicIslandOverlay(private val context: Context) {
         return px.coerceIn(minY, maxY)
     }
 
-    private fun createLayoutParams(): WindowManager.LayoutParams {
+    private fun createLayoutParams(useAccessibility: Boolean = isAboveStatusBarActive()): WindowManager.LayoutParams {
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 
+        val overlayType = if (useAccessibility) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayType,
             flags,
             PixelFormat.TRANSLUCENT
         )
@@ -931,7 +964,10 @@ class DynamicIslandOverlay(private val context: Context) {
         } else {
             clampCompactY(dp(getOffsetYDp()))
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             params.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
@@ -956,7 +992,7 @@ class DynamicIslandOverlay(private val context: Context) {
         lastAppliedX = nextX
         lastAppliedY = nextY
         try {
-            windowManager.updateViewLayout(view, params)
+            (attachedWindowManager ?: windowManager).updateViewLayout(view, params)
         } catch (_: Exception) {
             // ignore
         }
@@ -1186,7 +1222,7 @@ class DynamicIslandOverlay(private val context: Context) {
                             lastAppliedX = newX
                             lastAppliedY = newY
                             try {
-                                windowManager.updateViewLayout(rootView, params)
+                                (attachedWindowManager ?: windowManager).updateViewLayout(rootView, params)
                             } catch (_: Exception) {
                                 // ignore
                             }
@@ -1654,7 +1690,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     lastAppliedX = curX
                     lastAppliedY = curY
                     try {
-                        windowManager.updateViewLayout(root, params)
+                        (attachedWindowManager ?: windowManager).updateViewLayout(root, params)
                     } catch (_: Exception) {
                         // ignore
                     }
@@ -1710,7 +1746,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     params.y = curY
                     lastAppliedY = curY
                     try {
-                        windowManager.updateViewLayout(root, params)
+                        (attachedWindowManager ?: windowManager).updateViewLayout(root, params)
                     } catch (_: Exception) {
                         // ignore
                     }

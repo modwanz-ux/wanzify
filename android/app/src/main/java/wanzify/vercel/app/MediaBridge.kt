@@ -5,6 +5,9 @@ object MediaBridge {
     var service: BackgroundAudioService? = null
 
     @Volatile
+    var accessibilityService: WanzifyAccessibilityService? = null
+
+    @Volatile
     var isAppInForeground: Boolean = true
 
     @Volatile
