@@ -745,7 +745,7 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, true)
+    fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, true) && !dismissedTemporarily
     fun setEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
         if (enabled) dismissedTemporarily = false
@@ -955,11 +955,14 @@ class DynamicIslandOverlay(private val context: Context) {
         dismissedTemporarily = false
         prefs.edit().putBoolean(KEY_ENABLED, true).apply()
         syncVisibility()
+        onSettingsChanged?.invoke()
     }
 
     fun dismissTemporarily() {
         cancelPendingSingleTap()
         dismissedTemporarily = true
+        prefs.edit().putBoolean(KEY_ENABLED, false).apply()
+        onSettingsChanged?.invoke()
         isExpanded = false
         detach()
         MediaBridge.onWebIslandVisibilityChange?.invoke(true)
