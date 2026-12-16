@@ -733,6 +733,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var currentArtwork: Bitmap? = null
     private var currentAccentColor = DEFAULT_ACCENT
     private var isPlaying = false
+    private var isBuffering = false
     private var isLiked = false
     private var currentPositionMs = 0L
     private var positionAnchorElapsedMs = SystemClock.elapsedRealtime()
@@ -817,7 +818,7 @@ class DynamicIslandOverlay(private val context: Context) {
     }
 
     private fun computeLivePositionMs(): Long {
-        if (!isPlaying) return currentPositionMs
+        if (!isPlaying || isBuffering) return currentPositionMs
         val elapsed = (SystemClock.elapsedRealtime() - positionAnchorElapsedMs).coerceAtLeast(0L)
         val live = currentPositionMs + elapsed
         return if (currentDurationMs > 0L) live.coerceAtMost(currentDurationMs) else live
@@ -1039,7 +1040,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 minOf(songEnd, currentLineStartMs + 5500L)
             }
             // Batasi rentang sapuan agar tetap natural saat ada jeda instrumental panjang
-            currentLineEndMs = rawEnd.coerceIn(currentLineStartMs + 800L, currentLineStartMs + 9000L)
+            currentLineEndMs = rawEnd.coerceIn(currentLineStartMs + 800L, currentLineStartMs + 18000L)
         } else {
             nextText = if (lyricEntries[0].timeMs > 3200L) "♪ •••" else lyricEntries[0].text
             currentLineStartMs = 0L
@@ -1161,7 +1162,10 @@ class DynamicIslandOverlay(private val context: Context) {
     fun setPillWidthDp(dpVal: Int) {
         prefs.edit().putInt(KEY_PILL_WIDTH, dpVal.coerceIn(110, 320)).apply()
         mainHandler.post {
-            if (!isExpanded) applyCompactDimensionsImmediate()
+            if (!isExpanded) {
+                applyCompactDimensionsImmediate()
+                updateCompactContentAndLayout(animateText = false)
+            }
             onSettingsChanged?.invoke()
         }
     }
@@ -1423,12 +1427,28 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
+    fun setBuffering(buffering: Boolean) {
+        if (isBuffering == buffering) return
+        if (buffering && isPlaying) {
+            currentPositionMs = computeLivePositionMs()
+        }
+        isBuffering = buffering
+        positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+        mainHandler.post {
+            if (isAttached) {
+                val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
+                pushPlaybackPosToKaraokeViews(effectivePos)
+            }
+        }
+    }
+
     fun updatePlaybackState(playing: Boolean) {
         val changed = (isPlaying != playing)
         if (!playing && isPlaying) {
             currentPositionMs = computeLivePositionMs()
         }
         isPlaying = playing
+        if (!playing) isBuffering = false
         positionAnchorElapsedMs = SystemClock.elapsedRealtime()
         if (playing) hasActiveTrack = true
 
@@ -1778,6 +1798,9 @@ class DynamicIslandOverlay(private val context: Context) {
         pillArtView?.layoutParams = LinearLayout.LayoutParams(artDim, artDim).apply {
             marginEnd = dp(7)
         }
+        val lyricBoxH = computeCompactLyricRowHeightPx()
+        pillKaraokeLyric?.layoutParams = LinearLayout.LayoutParams(0, lyricBoxH, 1f)
+        pillRightKaraokeLyric?.layoutParams = LinearLayout.LayoutParams(0, lyricBoxH, 1f)
 
         applyCompactShellRadii()
         applyLayoutParams(force = true)
@@ -2334,7 +2357,12 @@ class DynamicIslandOverlay(private val context: Context) {
         }
         val btnSettings = smallIconButton(R.drawable.ic_settings, "Atur Kapsul") {
             setExpanded(false)
-            MediaBridge.onOpenCapsuleSettings?.invoke() ?: openWanzifyAppFast()
+            if (MediaBridge.isAppInForeground && MediaBridge.onOpenCapsuleSettings != null) {
+                MediaBridge.onOpenCapsuleSettings?.invoke()
+            } else {
+                MediaBridge.pendingOpenCapsuleSettings = true
+                openWanzifyAppFast()
+            }
         }
         val btnClose = smallIconButton(R.drawable.ic_close, "Hilangkan") {
             dismissTemporarily()
@@ -2583,7 +2611,10 @@ class DynamicIslandOverlay(private val context: Context) {
         val isStatus = displayLine == "Lyrics unavailable" || displayLine == "Memuat lirik..." || displayLine == "♪ •••"
         val canSplitAroundCamera = !isStatus && gapDp > 0
 
-        val textSizeSp = if (getPillHeightDp() >= 40) 12f else 11.2f
+        val textSizeSp = computeResponsiveLyricTextSp(canSplitAroundCamera)
+        val lyricBoxH = computeCompactLyricRowHeightPx()
+        pillKaraokeLyric?.layoutParams = LinearLayout.LayoutParams(0, lyricBoxH, 1f)
+        pillRightKaraokeLyric?.layoutParams = LinearLayout.LayoutParams(0, lyricBoxH, 1f)
         val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
         val activePlay = isPlaying && isScreenInteractive && !isExpanded
 
@@ -2619,6 +2650,22 @@ class DynamicIslandOverlay(private val context: Context) {
             pillKaraokeLyric?.setLine(displayLine, currentLineStartMs, currentLineEndMs, isStatus, animateText)
             pillKaraokeLyric?.syncPlayback(effectivePos, activePlay)
         }
+    }
+
+    /** Menghitung ukuran huruf lirik yang proporsional dengan tinggi & lebar kapsul */
+    private fun computeResponsiveLyricTextSp(isSplit: Boolean): Float {
+        val hDp = getPillHeightDp().toFloat()
+        val wDp = getPillWidthDp().toFloat()
+        val hNorm = ((hDp - 28f) / (54f - 28f)).coerceIn(0f, 1f)
+        val wNorm = ((wDp - 110f) / (250f - 110f)).coerceIn(0f, 1f)
+        val baseFromHeight = 9.5f + hNorm * 7.5f // 28dp -> 9.5sp, 36dp -> 11.8sp, 54dp -> 17.0sp
+        val widthFactor = 0.85f + wNorm * 0.23f  // Menyesuaikan lebar kapsul (110dp..250dp+)
+        val splitFactor = if (isSplit) 0.90f else 1.0f
+        return (baseFromHeight * widthFactor * splitFactor).coerceIn(9.0f, 18.5f)
+    }
+
+    private fun computeCompactLyricRowHeightPx(): Int {
+        return (dp(getPillHeightDp()) - dp(9)).coerceAtLeast(dp(18))
     }
 
     private fun splitTextAroundCamera(text: String): Pair<String, String> {

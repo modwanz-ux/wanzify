@@ -14,6 +14,9 @@ object MediaBridge {
     var pendingOpenNowPlaying: Boolean = false
 
     @Volatile
+    var pendingOpenCapsuleSettings: Boolean = false
+
+    @Volatile
     var onCommand: ((action: String, value: Long) -> Unit)? = null
 
     @Volatile

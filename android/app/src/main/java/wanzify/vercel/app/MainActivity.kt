@@ -184,6 +184,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
+                    window.__wanzifyTriggerLyricsFetch = fetchLyricsForTrack;
                     function fetchLyricsForTrack(title, artist) {
                         if (!title || title === 'WANZIFY') return;
                         var key = normKey(title, artist);
@@ -208,31 +209,34 @@ class MainActivity : AppCompatActivity() {
                         var qTitle = encodeURIComponent(title);
                         var qArtist = encodeURIComponent(artist && artist !== 'WANZIFY' ? artist : '');
                         var internalUrl = '/api/music/lyrics?title=' + qTitle + '&artist=' + qArtist + (durSec > 0 ? '&duration=' + durSec : '');
+                        var lrclibUrl = 'https://lrclib.net/api/get?track_name=' + qTitle + '&artist_name=' + qArtist + (durSec > 0 ? '&duration=' + durSec : '');
+
+                        var resolved = false;
+                        var completedCount = 0;
+                        function handleCandidate(lines, isPrimary) {
+                            completedCount++;
+                            if (activeFetchKey !== key || !lines || lines.length === 0) {
+                                if (!resolved && completedCount >= 2 && activeFetchKey === key) {
+                                    pushLyricsToNative(key, [], 'unavailable');
+                                }
+                                return;
+                            }
+                            if (!resolved || isPrimary) {
+                                resolved = true;
+                                writeCache(key, lines);
+                                pushLyricsToNative(key, lines, 'ready');
+                            }
+                        }
 
                         fetch(internalUrl)
                             .then(function(res) { return res.ok ? res.json() : null; })
-                            .then(function(data) {
-                                var lines = normalizeApiPayload(data);
-                                if (lines.length > 0) return lines;
-                                var lrclibUrl = 'https://lrclib.net/api/get?track_name=' + qTitle + '&artist_name=' + qArtist + (durSec > 0 ? '&duration=' + durSec : '');
-                                return fetch(lrclibUrl)
-                                    .then(function(r2) { return r2.ok ? r2.json() : null; })
-                                    .then(function(d2) { return normalizeApiPayload(d2); });
-                            })
-                            .then(function(lines) {
-                                if (activeFetchKey !== key) return;
-                                if (lines && lines.length > 0) {
-                                    writeCache(key, lines);
-                                    pushLyricsToNative(key, lines, 'ready');
-                                } else {
-                                    pushLyricsToNative(key, [], 'unavailable');
-                                }
-                            })
-                            .catch(function() {
-                                if (activeFetchKey === key) {
-                                    pushLyricsToNative(key, [], 'unavailable');
-                                }
-                            });
+                            .then(function(data) { handleCandidate(normalizeApiPayload(data), true); })
+                            .catch(function() { handleCandidate([], true); });
+
+                        fetch(lrclibUrl)
+                            .then(function(r2) { return r2.ok ? r2.json() : null; })
+                            .then(function(d2) { handleCandidate(normalizeApiPayload(d2), false); })
+                            .catch(function() { handleCandidate([], false); });
                     }
 
                     if (window.fetch && !window.__wanzifyFetchHooked) {
@@ -288,6 +292,24 @@ class MainActivity : AppCompatActivity() {
                             }
                         });
                         audio.addEventListener('seeked', syncPos);
+                        audio.addEventListener('timeupdate', syncPos);
+                        audio.addEventListener('playing', function() {
+                            syncPos();
+                            if (window.WanzifyNative && window.WanzifyNative.setBuffering) {
+                                window.WanzifyNative.setBuffering(false);
+                            }
+                        });
+                        audio.addEventListener('waiting', function() {
+                            syncPos();
+                            if (window.WanzifyNative && window.WanzifyNative.setBuffering) {
+                                window.WanzifyNative.setBuffering(true);
+                            }
+                        });
+                        audio.addEventListener('stalled', function() {
+                            if (window.WanzifyNative && window.WanzifyNative.setBuffering) {
+                                window.WanzifyNative.setBuffering(true);
+                            }
+                        });
                         audio.addEventListener('loadedmetadata', syncPos);
                         audio.addEventListener('durationchange', syncPos);
                     }
@@ -362,12 +384,17 @@ class MainActivity : AppCompatActivity() {
                             art = meta.artwork[meta.artwork.length - 1].src || meta.artwork[0].src || '';
                         }
                         if (window.__wanzifyEnsureLyricsForTrack) { window.__wanzifyEnsureLyricsForTrack(meta.title, meta.artist); }
+                        var mTitle = String(meta.title || 'WANZIFY');
+                        var mArtist = String(meta.artist || 'WANZIFY');
                         window.WanzifyNative.updateMetadata(
-                            String(meta.title || 'WANZIFY'),
-                            String(meta.artist || 'WANZIFY'),
+                            mTitle,
+                            mArtist,
                             String(meta.album || 'WANZIFY'),
                             String(art)
                         );
+                        if (window.__wanzifyTriggerLyricsFetch && mTitle !== 'WANZIFY') {
+                            window.__wanzifyTriggerLyricsFetch(mTitle, mArtist);
+                        }
                     } catch (e) {}
                 }
 
@@ -976,6 +1003,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setBuffering(buffering: Boolean) {
+            MediaBridge.service?.getDynamicIsland()?.setBuffering(buffering)
+        }
+
+        @JavascriptInterface
         fun setSyncedLyrics(trackKey: String?, payloadJson: String?, status: String?) {
             MediaBridge.service?.getDynamicIsland()?.setSyncedLyrics(
                 trackKey ?: "",
@@ -1129,6 +1161,19 @@ class MainActivity : AppCompatActivity() {
         MediaBridge.service?.syncDynamicIsland()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (MediaBridge.pendingOpenCapsuleSettings) {
+            MediaBridge.pendingOpenCapsuleSettings = false
+            rootContainer.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    showDynamicIslandSettingsDialog()
+                }
+            }, 120L)
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         MediaBridge.isAppInForeground = true
@@ -1141,6 +1186,14 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         hideStatusBarOnly()
         MediaBridge.service?.syncDynamicIsland()
+        if (MediaBridge.pendingOpenCapsuleSettings) {
+            MediaBridge.pendingOpenCapsuleSettings = false
+            rootContainer.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    showDynamicIslandSettingsDialog()
+                }
+            }, 140L)
+        }
         if (MediaBridge.pendingOpenNowPlaying) {
             MediaBridge.pendingOpenNowPlaying = false
             webView.postDelayed({
@@ -1347,6 +1400,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         if (isFinishing) {
             MediaBridge.onCommand = null
+            MediaBridge.onOpenCapsuleSettings = null
             MediaBridge.onWebIslandVisibilityChange = null
             stopService(Intent(this, BackgroundAudioService::class.java))
             webView.destroy()

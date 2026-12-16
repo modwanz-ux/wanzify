@@ -455,6 +455,11 @@ object WanzifyUi {
                 prevRightText.visibility = View.GONE
             } else {
                 val hasGap = textMode == "lyrics" && gapMode != "off" && gapDp > 0
+                val hNorm = ((hDp - 28f) / (54f - 28f)).coerceIn(0f, 1f)
+                val wNorm = ((wDp - 110f) / (250f - 110f)).coerceIn(0f, 1f)
+                val prevTextSp = ((9.5f + hNorm * 7.5f) * (0.85f + wNorm * 0.23f) * (if (hasGap) 0.90f else 1.0f)).coerceIn(9.0f, 18.0f)
+                prevLeftText.setTextSize(TypedValue.COMPLEX_UNIT_SP, prevTextSp)
+                prevRightText.setTextSize(TypedValue.COMPLEX_UNIT_SP, prevTextSp)
                 prevLeftText.visibility = View.VISIBLE
                 if (hasGap) {
                     prevLeftText.text = if (textMode == "lyrics") "Baris lirik" else "WANZIFY"
