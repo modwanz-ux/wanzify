@@ -211,6 +211,64 @@ export function useMusic(): MusicContextValue {
   return ctx;
 }
 
+const STARBOY_BAD_ID = "UceaB4D0jpo";
+const STARBOY_FIXED_ID = "34Na4j8AVgA";
+
+function fixTrackId<T extends { videoId?: string; title?: string }>(t: T): T {
+  if (t && t.videoId === STARBOY_BAD_ID && typeof t.title === "string" && /starboy/i.test(t.title)) {
+    return { ...t, videoId: STARBOY_FIXED_ID };
+  }
+  return t;
+}
+
+// Perbaiki cache localStorage secara sinkron SEBELUM state MusicProvider dimuat
+if (typeof window !== "undefined") {
+  try {
+    const patchStoredNode = (node: unknown): boolean => {
+      if (!node || typeof node !== "object") return false;
+      let changed = false;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          if (patchStoredNode(item)) changed = true;
+        }
+        return changed;
+      }
+      const rec = node as Record<string, unknown>;
+      if (rec.videoId === STARBOY_BAD_ID && typeof rec.title === "string" && /starboy/i.test(rec.title)) {
+        rec.videoId = STARBOY_FIXED_ID;
+        changed = true;
+      }
+      if (typeof rec.lyricsGlobalOffsetMs === "number" && Math.abs(rec.lyricsGlobalOffsetMs) > 15000) {
+        rec.lyricsGlobalOffsetMs = 0;
+        changed = true;
+      }
+      for (const k of Object.keys(rec)) {
+        if (rec[k] && typeof rec[k] === "object" && patchStoredNode(rec[k])) {
+          changed = true;
+        }
+      }
+      return changed;
+    };
+
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k) continue;
+      const raw = window.localStorage.getItem(k);
+      if (!raw || (raw.indexOf(STARBOY_BAD_ID) === -1 && raw.indexOf("lyricsGlobalOffsetMs") === -1)) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (patchStoredNode(parsed)) {
+          window.localStorage.setItem(k, JSON.stringify(parsed));
+        }
+      } catch {
+        // ignore non-JSON
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function MusicProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
   const [activeTab, setActiveTabState] = useState<NavTab>('home');
@@ -596,7 +654,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     if (!currentTrack) return;
 
     let cancelled = false;
-    lastLoadedVideoIdRef.current = currentTrack.videoId;
+    lastLoadedVideoIdRef.current = fixTrackId(currentTrack).videoId;
 
     if (ytReadyRef.current && ytPlayerRef.current) {
       try {
@@ -604,9 +662,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           !intendedPlayingRef.current &&
           settingsRef.current.keepPausedOnSongChange;
         if (shouldCuePaused && ytPlayerRef.current.cueVideoById) {
-          ytPlayerRef.current.cueVideoById(currentTrack.videoId);
+          ytPlayerRef.current.cueVideoById(fixTrackId(currentTrack).videoId);
         } else {
-          ytPlayerRef.current.loadVideoById(currentTrack.videoId);
+          ytPlayerRef.current.loadVideoById(fixTrackId(currentTrack).videoId);
           if (shouldCuePaused) {
             ytPlayerRef.current.pauseVideo();
           } else if (isPlaying) {
@@ -850,7 +908,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     setDetailTarget(target);
   }, []);
 
-  const playTrack = useCallback((track: Track, contextQueue?: Track[]) => {
+  const playTrack = useCallback((rawTrack: Track, rawContextQueue?: Track[]) => {
+    const track = fixTrackId(rawTrack);
+    const contextQueue = rawContextQueue ? rawContextQueue.map(fixTrackId) : undefined;
     userPausedRef.current = false;
     intendedPlayingRef.current = true;
     bgRecoveryCountRef.current = 0;
