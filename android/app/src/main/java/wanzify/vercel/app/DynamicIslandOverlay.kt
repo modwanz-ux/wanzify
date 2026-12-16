@@ -158,6 +158,7 @@ class DynamicIslandOverlay(private val context: Context) {
         private var sliceEnd = 1f
 
         private var currentScroll = 0f
+        private var peakProgress = 0f
         private var transitionProgress = 1f
         private var transitionStartMs = 0L
         private val transitionDurationMs = 230L
@@ -242,6 +243,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 currentText = text
                 currentTextWidth = if (text.isNotEmpty()) textPaint.measureText(text) else 0f
                 currentScroll = 0f
+                peakProgress = 0f
             }
 
             if (isAttachedToWindow && visibility == VISIBLE && ((playing && !isStatusText) || transitionProgress < 1f)) {
@@ -251,9 +253,36 @@ class DynamicIslandOverlay(private val context: Context) {
             }
         }
 
-        fun syncPlayback(livePosMs: Long, isNowPlaying: Boolean) {
-            anchorPosMs = livePosMs.coerceAtLeast(0L)
-            anchorElapsedMs = SystemClock.elapsedRealtime()
+        fun resetProgressFloor() {
+            peakProgress = 0f
+            currentScroll = 0f
+            invalidate()
+        }
+
+        fun syncPlayback(livePosMs: Long, isNowPlaying: Boolean, forceSeek: Boolean = false) {
+            val clamped = livePosMs.coerceAtLeast(0L)
+            if (forceSeek) {
+                peakProgress = 0f
+                currentScroll = 0f
+                anchorPosMs = clamped
+                anchorElapsedMs = SystemClock.elapsedRealtime()
+            } else {
+                val curLive = if (playing) {
+                    anchorPosMs + (SystemClock.elapsedRealtime() - anchorElapsedMs).coerceAtLeast(0L)
+                } else {
+                    anchorPosMs
+                }
+                if (isNowPlaying && playing && clamped < curLive && (curLive - clamped) < 1500L) {
+                    anchorPosMs = curLive
+                } else {
+                    if (clamped + 1500L < curLive) {
+                        peakProgress = 0f
+                        currentScroll = 0f
+                    }
+                    anchorPosMs = clamped
+                }
+                anchorElapsedMs = SystemClock.elapsedRealtime()
+            }
             playing = isNowPlaying
             if (isAttachedToWindow && visibility == VISIBLE && ((playing && !isStatusText && currentText.isNotEmpty()) || transitionProgress < 1f)) {
                 startLoop()
@@ -335,15 +364,23 @@ class DynamicIslandOverlay(private val context: Context) {
 
             val span = (lineEndMs - lineStartMs).coerceAtLeast(600L).toFloat()
             val rawProgress = ((liveMs - lineStartMs).toFloat() / span).coerceIn(0f, 1f)
+            if (playing) {
+                if (rawProgress > peakProgress) peakProgress = rawProgress
+            } else {
+                peakProgress = rawProgress
+            }
+            val effectiveRaw = if (playing) peakProgress else rawProgress
             val sliceSpan = (sliceEnd - sliceStart).coerceAtLeast(0.01f)
-            val progress = ((rawProgress - sliceStart) / sliceSpan).coerceIn(0f, 1f)
+            val progress = ((effectiveRaw - sliceStart) / sliceSpan).coerceIn(0f, 1f)
 
             val maxScroll = (currentTextWidth - w).coerceAtLeast(0f)
             val highlightX = -featherPx + (currentTextWidth + featherPx * 2f) * progress
 
             if (maxScroll > 1f && !isStatusText) {
                 val targetScroll = (highlightX - w * 0.45f).coerceIn(0f, maxScroll)
-                currentScroll += (targetScroll - currentScroll) * 0.16f
+                if (!playing || targetScroll >= currentScroll) {
+                    currentScroll += (targetScroll - currentScroll) * 0.16f
+                }
             } else {
                 currentScroll = 0f
             }
@@ -961,8 +998,13 @@ class DynamicIslandOverlay(private val context: Context) {
 
     fun updateLyricOffset(offsetMs: Long) {
         mainHandler.post {
-            lyricSyncOffsetMs = offsetMs.coerceIn(-120_000L, 120_000L)
+            val safeOffset = if (abs(offsetMs) > 15_000L) 0L else offsetMs
+            if (lyricSyncOffsetMs == safeOffset) return@post
+            lyricSyncOffsetMs = safeOffset
             lastActiveLyricIndex = -2
+            pillKaraokeLyric?.resetProgressFloor()
+            pillRightKaraokeLyric?.resetProgressFloor()
+            expKaraokeLyric?.resetProgressFloor()
             syncLyricForPosition(computeLivePositionMs(), animate = false)
         }
     }
@@ -1468,11 +1510,27 @@ class DynamicIslandOverlay(private val context: Context) {
 
     fun updatePosition(positionMs: Long, durationMs: Long) {
         if (!isSeeking) {
-            currentPositionMs = positionMs.coerceAtLeast(0L)
-            positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+            val incoming = positionMs.coerceAtLeast(0L)
+            val prevLive = computeLivePositionMs()
+            val isMinorBackwardJitter = isPlaying && !isBuffering &&
+                incoming < prevLive &&
+                (prevLive - incoming) < 1800L &&
+                !(incoming < 1200L && prevLive > 4000L)
+            val isRealBackwardSeek = incoming + 1800L < prevLive || (incoming < 1200L && prevLive > 4000L)
+
+            if (!isMinorBackwardJitter) {
+                currentPositionMs = incoming
+                positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+            }
             if (durationMs > 0L) currentDurationMs = durationMs
             mainHandler.post {
                 if (!isAttached || !isScreenInteractive) return@post
+                if (isRealBackwardSeek) {
+                    lastActiveLyricIndex = -2
+                    pillKaraokeLyric?.resetProgressFloor()
+                    pillRightKaraokeLyric?.resetProgressFloor()
+                    expKaraokeLyric?.resetProgressFloor()
+                }
                 syncProgressFromAnchor()
             }
         }

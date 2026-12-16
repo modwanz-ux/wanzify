@@ -221,7 +221,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                                 return;
                             }
-                            if (!resolved || isPrimary) {
+                            if (!resolved) {
                                 resolved = true;
                                 writeCache(key, lines);
                                 pushLyricsToNative(key, lines, 'ready');
@@ -254,7 +254,7 @@ class MainActivity : AppCompatActivity() {
                                             var ms = navigator.mediaSession;
                                             var t = (ms && ms.metadata && ms.metadata.title) ? ms.metadata.title : '';
                                             var a = (ms && ms.metadata && ms.metadata.artist) ? ms.metadata.artist : '';
-                                            if (t && lines.length > 0) {
+                                            if (t && lines.length > 0 && currentLyricsState.status !== 'ready') {
                                                 var k = normKey(t, a);
                                                 writeCache(k, lines);
                                                 pushLyricsToNative(k, lines, 'ready');
@@ -269,7 +269,17 @@ class MainActivity : AppCompatActivity() {
 
                     var boundAudio = null;
                     function bindAudioSync() {
-                        var audio = document.querySelector('audio');
+                        var audios = document.querySelectorAll('audio');
+                        var audio = null;
+                        for (var aIdx = 0; aIdx < audios.length; aIdx++) {
+                            if (!audios[aIdx].paused && audios[aIdx].readyState >= 1) { audio = audios[aIdx]; break; }
+                        }
+                        if (!audio) {
+                            for (var aIdx2 = 0; aIdx2 < audios.length; aIdx2++) {
+                                if (audios[aIdx2].currentSrc && audios[aIdx2].duration > 0) { audio = audios[aIdx2]; break; }
+                            }
+                        }
+                        if (!audio && audios.length > 0) audio = audios[0];
                         if (!audio || audio === boundAudio) return;
                         boundAudio = audio;
                         var syncPos = function() {
@@ -344,7 +354,7 @@ class MainActivity : AppCompatActivity() {
                                         lastSyncOffsetStr = bTxt;
                                         var num = parseFloat(bTxt);
                                         var offMs = bTxt.indexOf('ms') !== -1 ? num : num * 1000;
-                                        if (Number.isFinite(offMs) && window.WanzifyNative && window.WanzifyNative.updateLyricOffset) {
+                                        if (Number.isFinite(offMs) && Math.abs(offMs) <= 15000 && window.WanzifyNative && window.WanzifyNative.updateLyricOffset) {
                                             window.WanzifyNative.updateLyricOffset(Math.round(offMs));
                                         }
                                     }
@@ -410,6 +420,12 @@ class MainActivity : AppCompatActivity() {
                 function sendPos(pos) {
                     if (!pos || !window.WanzifyNative) return;
                     try {
+                        var audios = document.querySelectorAll('audio');
+                        for (var ai = 0; ai < audios.length; ai++) {
+                            if (audios[ai].readyState >= 1 && Number.isFinite(audios[ai].duration) && audios[ai].duration > 0) {
+                                return;
+                            }
+                        }
                         var dur = Number(pos.duration) || 0;
                         var cur = Number(pos.position) || 0;
                         var rate = Number(pos.playbackRate) || 1;
