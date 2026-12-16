@@ -706,6 +706,7 @@ class MainActivity : AppCompatActivity() {
             MediaBridge.service?.getDynamicIsland()?.setFetchingLyrics(loading)
         }
 
+        @JavascriptInterface
         fun updateLyricLine(line: String?) {
             MediaBridge.service?.getDynamicIsland()?.updateLyricLine(line ?: "")
         }

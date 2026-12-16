@@ -598,6 +598,26 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
+    fun setFetchingLyrics(fetching: Boolean = true) {
+        mainHandler.post {
+            if (fetching) {
+                if (lyricEntries.isEmpty()) {
+                    lyricsStatus = "loading"
+                    currentLyricLine = "Memuat lirik..."
+                    if (isAttached && !isExpanded && getTextMode() == "lyrics") {
+                        updateCompactContentAndLayout()
+                    }
+                }
+            } else if (lyricEntries.isEmpty() && lyricsStatus == "loading") {
+                lyricsStatus = "unavailable"
+                currentLyricLine = "Lyrics unavailable"
+                if (isAttached && !isExpanded && getTextMode() == "lyrics") {
+                    updateCompactContentAndLayout()
+                }
+            }
+        }
+    }
+
     fun setSyncedLyrics(trackKey: String, payloadJson: String, status: String) {
         mainHandler.post {
             val normalizedKey = trackKey.trim().lowercase(Locale.US)
