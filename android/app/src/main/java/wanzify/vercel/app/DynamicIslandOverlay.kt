@@ -421,6 +421,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var dismissedTemporarily = false
     private var hasActiveTrack = false
     private var isSeeking = false
+    private var isFetchingLyrics = false
     private var isScreenInteractive = true
     private var receiverRegistered = false
     private var autoCutoutTopDp = 10
@@ -829,6 +830,7 @@ class DynamicIslandOverlay(private val context: Context) {
         currentArtist = nextArtist
         if (changed) {
             currentLyricLine = ""
+            isFetchingLyrics = false
         }
         if (nextTitle.isNotBlank() && nextTitle != "WANZIFY") {
             hasActiveTrack = true
@@ -849,8 +851,19 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
+    fun setFetchingLyrics(fetching: Boolean) {
+        if (isFetchingLyrics == fetching) return
+        isFetchingLyrics = fetching
+        mainHandler.post {
+            if (isAttached && !isExpanded && getTextMode() == "lyrics") {
+                updateCompactContentAndLayout()
+            }
+        }
+    }
+
     fun updateLyricLine(line: String) {
         val cleaned = line.trim()
+        if (cleaned.isNotEmpty()) isFetchingLyrics = false
         if (cleaned == currentLyricLine) return
         currentLyricLine = cleaned
         mainHandler.post {
@@ -1944,6 +1957,7 @@ class DynamicIslandOverlay(private val context: Context) {
         val displayPrimary = when {
             !active -> "WANZIFY"
             textMode == "lyrics" && currentLyricLine.isNotBlank() -> currentLyricLine
+            textMode == "lyrics" && isFetchingLyrics -> "Memuat lirik..."
             else -> currentTitle
         }
 
