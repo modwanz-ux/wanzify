@@ -40,7 +40,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
-import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -59,19 +58,19 @@ class DynamicIslandOverlay(private val context: Context) {
         private const val MAX_CACHED_TRACKS = 40
 
         private const val KEY_ENABLED = "enabled"
-        private const val KEY_MODE = "mode" // "always" | "background"
+        private const val KEY_MODE = "mode"
         private const val KEY_OFFSET_Y = "offset_y_dp"
         private const val KEY_OFFSET_X = "offset_x_dp"
 
         private const val KEY_SHOW_COVER = "show_cover"
-        private const val KEY_TEXT_MODE = "text_mode" // "none" | "title" | "lyrics"
+        private const val KEY_TEXT_MODE = "text_mode"
         private const val KEY_SHOW_EQ = "show_equalizer"
-        private const val KEY_EQ_SHAPE = "eq_shape" // "bars" | "wave" | "dots"
+        private const val KEY_EQ_SHAPE = "eq_shape"
         private const val KEY_PILL_WIDTH = "pill_width_dp"
         private const val KEY_PILL_HEIGHT = "pill_height_dp"
         private const val KEY_CORNER_RADIUS = "corner_radius_dp"
         private const val KEY_MERGE_TOP = "merge_top"
-        private const val KEY_LYRIC_GAP_MODE = "lyric_gap_mode" // "off" | "auto" | "manual"
+        private const val KEY_LYRIC_GAP_MODE = "lyric_gap_mode"
         private const val KEY_LYRIC_GAP_WIDTH = "lyric_gap_width_dp"
 
         private val DEFAULT_ACCENT = Color.parseColor("#FF5E8A")
@@ -84,11 +83,10 @@ class DynamicIslandOverlay(private val context: Context) {
         private const val IDLE_WIDTH_DP = 126
 
         private const val DOUBLE_TAP_WINDOW_MS = 230L
-        private const val WAVEFORM_FRAME_INTERVAL_NS = 41_000_000L // ~24fps
+        private const val WAVEFORM_FRAME_INTERVAL_NS = 41_000_000L
         private const val COMPACT_PROGRESS_INTERVAL_MS = 250L
     }
 
-    /** Kurva pegas halus khas iOS */
     private class IosSpringInterpolator(
         private val damping: Float = 9.4f,
         private val frequency: Float = 9.2f
@@ -100,7 +98,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Equalizer Multi-Bentuk (Batang | Gelombang | Titik) 24fps hemat CPU */
     class AudioWaveformView(ctx: Context) : View(ctx) {
         private val density = ctx.resources.displayMetrics.density
         private val barCount = 5
@@ -271,7 +268,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Progress Bar compact tipis 4fps hemat CPU */
     private inner class CompactProgressBarView(ctx: Context) : View(ctx) {
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -328,7 +324,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Progress Bar interaktif gaya iOS untuk tampilan Expanded */
     private inner class IosProgressBarView(ctx: Context) : View(ctx) {
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -440,12 +435,11 @@ class DynamicIslandOverlay(private val context: Context) {
     private var lastAppliedX = Int.MIN_VALUE
     private var lastAppliedY = Int.MIN_VALUE
 
-    // State media & Dynamic Lyrics Engine
     private var currentTitle = "WANZIFY"
     private var currentArtist = "Siap memutar musik"
     private var currentTrackKey = ""
     private var lyricEntries: List<LyricEntry> = emptyList()
-    private var lyricsStatus: String = "idle" // "idle" | "loading" | "ready" | "unavailable"
+    private var lyricsStatus: String = "idle"
     private var lyricSyncOffsetMs: Long = 0L
     private var lastActiveLyricIndex: Int = -2
     private var currentLyricLine = ""
@@ -461,7 +455,6 @@ class DynamicIslandOverlay(private val context: Context) {
     private var lastFormattedPosSec = -1L
     private var lastFormattedDurSec = -1L
 
-    // Layer Compact
     private var compactWrapper: FrameLayout? = null
     private var pillArtView: ImageView? = null
     private var pillIdleDot: View? = null
@@ -473,7 +466,6 @@ class DynamicIslandOverlay(private val context: Context) {
     private var pillWaveform: AudioWaveformView? = null
     private var compactProgressBar: CompactProgressBarView? = null
 
-    // Layer Expanded
     private var expandedContent: LinearLayout? = null
     private var expArtView: ImageView? = null
     private var expTitleView: TextView? = null
@@ -505,7 +497,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Ticker progres & sinkronisasi lirik real-time berbasis posisi pemutaran lagu */
     private val progressTicker = object : Runnable {
         override fun run() {
             if (!isAttached || !isPlaying || !isScreenInteractive || !hasActiveTrack) return
@@ -556,10 +547,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    // =========================================================================
-    // CACHE & SINKRONISASI LIRIK LRC
-    // =========================================================================
-
     private fun normalizeTrackKey(title: String, artist: String): String {
         val t = title.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
         val a = artist.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
@@ -582,7 +569,6 @@ class DynamicIslandOverlay(private val context: Context) {
             }
             editor.putString(trackKey, rawJson).apply()
         } catch (_: Exception) {
-            // ignore
         }
     }
 
@@ -612,12 +598,10 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Menerima payload lirik LRC dari pemutar web / API lirik */
     fun setSyncedLyrics(trackKey: String, payloadJson: String, status: String) {
         mainHandler.post {
             val normalizedKey = trackKey.trim().lowercase(Locale.US)
             if (normalizedKey.isNotEmpty() && currentTrackKey.isNotEmpty() && normalizedKey != currentTrackKey) {
-                // Abaikan hasil fetch terlambat dari lagu sebelumnya
                 return@post
             }
 
@@ -663,7 +647,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Fallback kompatibilitas jika DOM mengirim baris lirik aktif langsung */
     fun updateLyricLine(line: String) {
         val cleaned = line.trim()
         if (cleaned.isEmpty() || cleaned == currentLyricLine) return
@@ -722,7 +705,6 @@ class DynamicIslandOverlay(private val context: Context) {
         val nextText = if (idx >= 0 && idx < lyricEntries.size) {
             lyricEntries[idx].text
         } else {
-            // Jika intro > 3.5 detik tampilkan indikator intro, jika cepat langsung tampilkan baris pembuka
             if (lyricEntries[0].timeMs > 3500L) "♪ •••" else lyricEntries[0].text
         }
 
@@ -733,10 +715,6 @@ class DynamicIslandOverlay(private val context: Context) {
             }
         }
     }
-
-    // =========================================================================
-    // GETTER & SETTER PENGATURAN KAPSUL
-    // =========================================================================
 
     fun isAboveStatusBarActive(): Boolean = MediaBridge.accessibilityService != null
 
@@ -1003,10 +981,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    // =========================================================================
-    // PEMBARUAN DATA MEDIA
-    // =========================================================================
-
     fun updateTrack(title: String, artist: String) {
         val nextTitle = title.ifBlank { "WANZIFY" }
         val nextArtist = artist.ifBlank { "WANZIFY" }
@@ -1225,7 +1199,6 @@ class DynamicIslandOverlay(private val context: Context) {
         try {
             rootFrame?.let { (attachedWindowManager ?: windowManager).removeView(it) }
         } catch (_: Exception) {
-            // ignore
         }
         rootFrame = null
         islandShell = null
@@ -1287,7 +1260,6 @@ class DynamicIslandOverlay(private val context: Context) {
         try {
             context.unregisterReceiver(screenStateReceiver)
         } catch (_: Exception) {
-            // ignore
         }
         receiverRegistered = false
     }
@@ -1389,7 +1361,6 @@ class DynamicIslandOverlay(private val context: Context) {
         try {
             (attachedWindowManager ?: windowManager).updateViewLayout(view, params)
         } catch (_: Exception) {
-            // ignore
         }
     }
 
@@ -1516,9 +1487,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
         islandShell = shell
 
-        // ==================================================================
-        // LAYER 1: COMPACT PILL
-        // ==================================================================
         val compactWrap = FrameLayout(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1676,7 +1644,6 @@ class DynamicIslandOverlay(private val context: Context) {
                             try {
                                 (attachedWindowManager ?: windowManager).updateViewLayout(rootView, params)
                             } catch (_: Exception) {
-                                // ignore
                             }
                         }
                     }
@@ -1734,9 +1701,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
         compactWrapper = compactWrap
 
-        // ==================================================================
-        // LAYER 2: EXPANDED VIEW
-        // ==================================================================
         val expanded = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(16), dp(18), dp(14))
@@ -1968,7 +1932,6 @@ class DynamicIslandOverlay(private val context: Context) {
         return root
     }
 
-    /** Animasi Morphing Halus Compact <-> Expanded */
     private fun setExpanded(expand: Boolean) {
         if (isExpanded == expand && morphAnimator == null) return
         val shell = islandShell ?: return
@@ -2076,7 +2039,6 @@ class DynamicIslandOverlay(private val context: Context) {
                     try {
                         (attachedWindowManager ?: windowManager).updateViewLayout(root, params)
                     } catch (_: Exception) {
-                        // ignore
                     }
                 }
             }
@@ -2109,7 +2071,6 @@ class DynamicIslandOverlay(private val context: Context) {
         syncProgressFromAnchor()
     }
 
-    /** Memperbarui isi & tata letak kapsul compact dengan animasi transisi halus */
     private fun updateCompactContentAndLayout(animateText: Boolean = false) {
         val active = hasActiveTrack
         val showCover = isShowCover()
@@ -2360,7 +2321,6 @@ class DynamicIslandOverlay(private val context: Context) {
             }
             context.startActivity(intent)
         } catch (_: Exception) {
-            // ignore
         }
     }
 
