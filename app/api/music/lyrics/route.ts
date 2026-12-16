@@ -1,113 +1,127 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { parseLrcLyrics } from '@/lib/metrolist/lyrics';
-import type { LyricsPayload } from '@/lib/metrolist/types';
-import { getYTMusicClient } from '@/lib/server/ytmusic';
+import { NextResponse } from "next/server";
+import {
+  alignLinesToAudioServer,
+  buildPlainFallbackMsLines,
+  fetchUniversalLyrics,
+  parseLrcToMsLines,
+  resolveYouTubeMetadata,
+} from "../../../../lib/lyrics/serverLyricsFetcher";
 
-export const dynamic = 'force-dynamic';
-export const runtime = 'nodejs';
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const videoId = (searchParams.get('videoId') || '').trim();
-  const title = (searchParams.get('title') || '').trim();
-  const artist = (searchParams.get('artist') || '').trim();
-  const duration = Number(searchParams.get('duration') || '0');
+const TIME_IN_MS = false;
 
-  if (!videoId) {
-    return NextResponse.json<LyricsPayload>({
+export async function GET(request: Request) {
+  try {
+    const { searchParams } = new URL(request.url);
+    let title = (
+      searchParams.get("title") ||
+      searchParams.get("track") ||
+      searchParams.get("trackName") ||
+      ""
+    ).trim();
+    let artist = (
+      searchParams.get("artist") ||
+      searchParams.get("artistName") ||
+      ""
+    ).trim();
+    const videoId = (searchParams.get("videoId") || searchParams.get("id") || "").trim();
+    const duration = Number(searchParams.get("duration") || 0) || 0;
+
+    if (!title && videoId) {
+      const meta = await resolveYouTubeMetadata(videoId);
+      if (meta) {
+        title = meta.title;
+        if (!artist) artist = meta.artist;
+      }
+    }
+
+    if (!title) {
+      return NextResponse.json({
+        found: false,
+        synced: false,
+        isSynced: false,
+        hasSyncedLyrics: false,
+        source: "NONE",
+        provider: "NONE",
+        lines: [],
+        plainLyrics: "",
+        syncedLyrics: "",
+        offset: 0,
+      });
+    }
+
+    const result = await fetchUniversalLyrics({ title, artist, duration });
+    const best = result.best;
+
+    if (!best) {
+      return NextResponse.json({
+        found: false,
+        synced: false,
+        isSynced: false,
+        hasSyncedLyrics: false,
+        source: "NONE",
+        provider: "NONE",
+        lines: [],
+        plainLyrics: "",
+        syncedLyrics: "",
+        offset: 0,
+      });
+    }
+
+    const parsedSynced = best.syncedLyrics ? parseLrcToMsLines(best.syncedLyrics) : [];
+    const isSynced = parsedSynced.length > 0;
+    const baseMsLines = isSynced
+      ? parsedSynced
+      : buildPlainFallbackMsLines(best.plainLyrics || "", duration);
+    const aligned = isSynced
+      ? alignLinesToAudioServer(baseMsLines, duration, best.duration || 0, result.variant)
+      : { lines: baseMsLines, tempoScale: 1 };
+
+    const lines = aligned.lines.map((item) => {
+      const tVal = TIME_IN_MS ? item.t : Number((item.t / 1000).toFixed(3));
+      return {
+        time: tVal,
+        startTime: tVal,
+        timeMs: item.t,
+        startTimeMs: item.t,
+        text: item.l,
+        words: item.l,
+      };
+    });
+
+    const sourceLabel = isSynced ? "LRCLIB" : best.source.toUpperCase();
+
+    return NextResponse.json({
+      found: lines.length > 0,
+      synced: isSynced,
+      isSynced,
+      hasSyncedLyrics: isSynced,
+      source: sourceLabel,
+      provider: sourceLabel,
+      title: best.trackName,
+      artist: best.artistName,
+      duration: best.duration,
+      variant: result.variant,
+      tempoScale: aligned.tempoScale,
+      lines,
+      syncedLyrics: best.syncedLyrics || "",
+      plainLyrics: best.plainLyrics || lines.map((x) => x.text).join("\n"),
+      offset: 0,
+    });
+  } catch {
+    return NextResponse.json({
+      found: false,
       synced: false,
+      isSynced: false,
+      hasSyncedLyrics: false,
+      source: "NONE",
+      provider: "NONE",
       lines: [],
-      plainText: null,
-      source: 'none',
+      plainLyrics: "",
+      syncedLyrics: "",
+      offset: 0,
     });
   }
-
-  // 1. Try YouTube Music timed lyrics first
-  try {
-    const yt = await getYTMusicClient();
-    const timed = await yt.getTimedLyrics(videoId);
-    if (timed && timed.length > 0) {
-      return NextResponse.json<LyricsPayload>({
-        synced: true,
-        lines: timed.map((t) => ({
-          timeSec: t.startTime / 1000,
-          text: t.text,
-        })),
-        plainText: timed.map((t) => t.text).join('\n'),
-        source: 'ytmusic',
-      });
-    }
-  } catch {
-    // Fallback to LRCLIB below
-  }
-
-  // 2. Try LRCLIB (same synced lyrics source Metrolist uses!)
-  if (title && artist) {
-    try {
-      const cleanTitle = title.replace(/\s*\([^)]*\)|\s*\[[^\]]*\]/g, '').trim();
-      const cleanArtist = artist.split(/,|feat\.|ft\./i)[0].trim();
-      const lrcUrl = new URL('https://lrclib.net/api/get');
-      lrcUrl.searchParams.set('track_name', cleanTitle);
-      lrcUrl.searchParams.set('artist_name', cleanArtist);
-      if (duration > 0) {
-        lrcUrl.searchParams.set('duration', String(Math.round(duration)));
-      }
-
-      const lrcRes = await fetch(lrcUrl.toString(), {
-        headers: { 'User-Agent': 'SonoraMusicWeb/1.0 (https://github.com)' },
-        signal: AbortSignal.timeout(4500),
-      });
-
-      if (lrcRes.ok) {
-        const data = (await lrcRes.json()) as {
-          syncedLyrics?: string;
-          plainLyrics?: string;
-        };
-        if (data.syncedLyrics) {
-          const lines = parseLrcLyrics(data.syncedLyrics);
-          if (lines.length > 0) {
-            return NextResponse.json<LyricsPayload>({
-              synced: true,
-              lines,
-              plainText: data.plainLyrics || lines.map((l) => l.text).join('\n'),
-              source: 'lrclib',
-            });
-          }
-        }
-        if (data.plainLyrics) {
-          return NextResponse.json<LyricsPayload>({
-            synced: false,
-            lines: [],
-            plainText: data.plainLyrics,
-            source: 'lrclib',
-          });
-        }
-      }
-    } catch {
-      // Fallback to plain YouTube Music lyrics
-    }
-  }
-
-  // 3. Fallback to plain YouTube Music lyrics
-  try {
-    const yt = await getYTMusicClient();
-    const plainLines = await yt.getLyrics(videoId);
-    if (plainLines && plainLines.length > 0) {
-      return NextResponse.json<LyricsPayload>({
-        synced: false,
-        lines: [],
-        plainText: plainLines.join('\n'),
-        source: 'ytmusic',
-      });
-    }
-  } catch {
-    // No lyrics found
-  }
-
-  return NextResponse.json<LyricsPayload>({
-    synced: false,
-    lines: [],
-    plainText: null,
-    source: 'none',
-  });
 }

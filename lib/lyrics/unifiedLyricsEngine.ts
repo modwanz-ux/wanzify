@@ -238,15 +238,52 @@ class UnifiedLyricsHub {
 
   private sanitizeLegacyOffsets() {
     try {
+      const migrated = localStorage.getItem("wanzify_lyrics_clean_v5");
+      const keysToRemove: string[] = [];
+
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (!k) continue;
-        if (/lyric.*offset|sync.*offset/i.test(k) && k !== OFFSET_KEY) {
-          const val = Number(localStorage.getItem(k));
-          if (Number.isFinite(val) && Math.abs(val) > 30000) {
+        if (!k || k === CACHE_KEY || k === MANUAL_KEY || k === OFFSET_KEY || k === "wanzify_lyrics_clean_v5") continue;
+
+        // Hapus cache lirik lama sekali saja agar lirik salah (mis. Rockstar di Starboy) bersih total
+        if (!migrated && /lyric.*cache|cached.*lyric|sonara.*lyric/i.test(k)) {
+          keysToRemove.push(k);
+          continue;
+        }
+
+        // Bersihkan semua offset Sync rusak (seperti 88s / 88000ms), baik format angka maupun objek JSON
+        if (/offset|sync/i.test(k)) {
+          const raw = localStorage.getItem(k);
+          if (!raw) continue;
+          const num = Number(raw);
+          if (Number.isFinite(num) && (Math.abs(num) > 15000 || (Math.abs(num) > 15 && Math.abs(num) < 1000))) {
             localStorage.setItem(k, "0");
+            continue;
+          }
+          if (raw.trim().startsWith("{")) {
+            try {
+              const obj = JSON.parse(raw) as Record<string, unknown>;
+              let dirty = false;
+              for (const prop of Object.keys(obj)) {
+                const v = Number(obj[prop]);
+                if (Number.isFinite(v) && (Math.abs(v) > 15000 || (Math.abs(v) > 15 && Math.abs(v) < 1000))) {
+                  obj[prop] = 0;
+                  dirty = true;
+                }
+              }
+              if (dirty) localStorage.setItem(k, JSON.stringify(obj));
+            } catch {
+              // ignore
+            }
           }
         }
+      }
+
+      for (const k of keysToRemove) {
+        localStorage.removeItem(k);
+      }
+      if (!migrated) {
+        localStorage.setItem("wanzify_lyrics_clean_v5", "1");
       }
     } catch {
       // ignore
