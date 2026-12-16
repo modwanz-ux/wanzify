@@ -25,7 +25,26 @@ function fmtSec(sec: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export default function WanzifyLyricsProvider() {
+class LyricsSafeBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch() {
+    // Isolasi error agar tidak menjatuhkan pemutar utama
+  }
+  render() {
+    return this.state.hasError ? null : this.props.children;
+  }
+}
+
+function WanzifyLyricsProviderInner() {
   const [state, setState] = useState<UnifiedLyricsState>(unifiedLyricsHub.getState());
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [tab, setTab] = useState<"live" | "search" | "edit">("live");
@@ -392,5 +411,14 @@ export default function WanzifyLyricsProvider() {
         </div>
       )}
     </>
+  );
+}
+
+
+export default function WanzifyLyricsProvider() {
+  return (
+    <LyricsSafeBoundary>
+      <WanzifyLyricsProviderInner />
+    </LyricsSafeBoundary>
   );
 }

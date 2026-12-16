@@ -47,6 +47,7 @@ export async function GET(request: Request) {
         provider: "NONE",
         lines: [],
         plainLyrics: "",
+        plainLines: [],
         syncedLyrics: "",
         offset: 0,
       });
@@ -65,6 +66,7 @@ export async function GET(request: Request) {
         provider: "NONE",
         lines: [],
         plainLyrics: "",
+        plainLines: [],
         syncedLyrics: "",
         offset: 0,
       });
@@ -93,7 +95,6 @@ export async function GET(request: Request) {
         timeMs: item.t,
         startTimeMs: item.t,
         text: item.l,
-        words: item.l,
       };
     });
 
@@ -126,6 +127,7 @@ export async function GET(request: Request) {
       provider: "NONE",
       lines: [],
       plainLyrics: "",
+      plainLines: [],
       syncedLyrics: "",
       offset: 0,
     });

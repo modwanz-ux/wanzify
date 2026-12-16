@@ -297,8 +297,7 @@ class UnifiedLyricsHub {
 
   private sanitizeLegacyOffsets() {
     try {
-            // Perbaiki cache localStorage lama (Starboy dengan videoId Rockstar & lyricsGlobalOffsetMs ekstrem)
-      const seedFixed = localStorage.getItem("wanzify_starboy_seed_fix_v1");
+      const seedFixed = localStorage.getItem("wanzify_starboy_seed_fix_v2");
       if (!seedFixed) {
         const patchNode = (node: unknown): boolean => {
           if (!node || typeof node !== "object") return false;
@@ -314,79 +313,34 @@ class UnifiedLyricsHub {
             rec.videoId = "34Na4j8AVgA";
             changed = true;
           }
-          if (typeof rec.lyricsGlobalOffsetMs === "number" && Math.abs(rec.lyricsGlobalOffsetMs) > 15000) {
-            rec.lyricsGlobalOffsetMs = 0;
-            changed = true;
-          }
           for (const key of Object.keys(rec)) {
-            if (patchNode(rec[key])) changed = true;
+            if (/offset/i.test(key) && typeof rec[key] === "number" && Math.abs(rec[key] as number) > 15000) {
+              rec[key] = 0;
+              changed = true;
+            } else if (rec[key] && typeof rec[key] === "object") {
+              if (patchNode(rec[key])) changed = true;
+            }
           }
           return changed;
         };
 
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
-          if (!k) continue;
-          const raw = localStorage.getItem(k);
-          if (!raw || (raw.indexOf("UceaB4D0jpo") === -1 && raw.indexOf("lyricsGlobalOffsetMs") === -1)) continue;
-          try {
-            const parsed = JSON.parse(raw);
-            if (patchNode(parsed)) {
-              localStorage.setItem(k, JSON.stringify(parsed));
-            }
-          } catch {
-            // ignore
-          }
-        }
-        localStorage.setItem("wanzify_starboy_seed_fix_v1", "1");
-      }
-
-      const migrated = localStorage.getItem("wanzify_lyrics_clean_v5");
-      const keysToRemove: string[] = [];
-
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (!k || k === CACHE_KEY || k === MANUAL_KEY || k === OFFSET_KEY || k === "wanzify_lyrics_clean_v5") continue;
-
-        // Hapus cache lirik lama sekali saja agar lirik salah (mis. Rockstar di Starboy) bersih total
-        if (!migrated && /lyric.*cache|cached.*lyric|sonara.*lyric/i.test(k)) {
-          keysToRemove.push(k);
-          continue;
-        }
-
-        // Bersihkan semua offset Sync rusak (seperti 88s / 88000ms), baik format angka maupun objek JSON
-        if (/offset|sync/i.test(k)) {
+          if (!k || k === CACHE_KEY || k === MANUAL_KEY || k === OFFSET_KEY) continue;
           const raw = localStorage.getItem(k);
           if (!raw) continue;
-          const num = Number(raw);
-          if (Number.isFinite(num) && (Math.abs(num) > 15000 || (Math.abs(num) > 15 && Math.abs(num) < 1000))) {
-            localStorage.setItem(k, "0");
-            continue;
-          }
-          if (raw.trim().startsWith("{")) {
+          if (raw.indexOf("UceaB4D0jpo") !== -1 || /offset/i.test(raw)) {
             try {
-              const obj = JSON.parse(raw) as Record<string, unknown>;
-              let dirty = false;
-              for (const prop of Object.keys(obj)) {
-                const v = Number(obj[prop]);
-                if (Number.isFinite(v) && (Math.abs(v) > 15000 || (Math.abs(v) > 15 && Math.abs(v) < 1000))) {
-                  obj[prop] = 0;
-                  dirty = true;
-                }
+              const parsed = JSON.parse(raw);
+              if (patchNode(parsed)) {
+                localStorage.setItem(k, JSON.stringify(parsed));
               }
-              if (dirty) localStorage.setItem(k, JSON.stringify(obj));
             } catch {
-              // ignore
+              // ignore non-JSON
             }
           }
         }
-      }
-
-      for (const k of keysToRemove) {
-        localStorage.removeItem(k);
-      }
-      if (!migrated) {
-        localStorage.setItem("wanzify_lyrics_clean_v5", "1");
+        localStorage.setItem("wanzify_starboy_seed_fix_v2", "1");
       }
     } catch {
       // ignore
