@@ -69,19 +69,47 @@ class MainActivity : AppCompatActivity() {
                 window.__wanzifyMediaHandlers = {};
                 window.__wanzifyLastState = 'none';
 
-                // === WANZIFY GLOBAL DYNAMIC LYRICS AUTO-FETCHER & AUDIO SYNC ENGINE ===
+                // === WANZIFY GLOBAL DYNAMIC LYRICS AUTO-FETCHER & ADAPTIVE SYNC ENGINE ===
                 (function installWanzifyDynamicLyricsEngine() {
                     if (window.__wanzifyDynamicLyricsInstalled) return;
                     window.__wanzifyDynamicLyricsInstalled = true;
 
-                    var CACHE_KEY = 'wanzify_dynamic_lyrics_cache_v1';
+                    var CACHE_KEY = 'wanzify_dynamic_lyrics_cache_v2';
                     var activeFetchKey = '';
-                    var currentLyricsState = { key: '', lines: [], status: 'idle' };
+                    var currentLyricsState = { key: '', lines: [], status: 'idle', score: 9999 };
+                    var pendingDurTimer = null;
 
                     function normKey(title, artist) {
                         var t = String(title || '').trim().toLowerCase().replace(/\s+/g, ' ');
                         var a = String(artist || '').trim().toLowerCase().replace(/\s+/g, ' ');
                         return t + '|' + a;
+                    }
+
+                    function cleanTitle(raw) {
+                        return String(raw || '')
+                            .replace(/\s*[\(\[](?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|lyrics?|audio|mv|hd|4k|hq|video\s*klip)[\)\]]/gi, '')
+                            .replace(/\s*\|.*$/g, '')
+                            .replace(/\s+/g, ' ')
+                            .trim();
+                    }
+
+                    function cleanArtist(raw) {
+                        return String(raw || '')
+                            .replace(/\s*-\s*topic$/i, '')
+                            .replace(/\s+(?:vevo|official)$/i, '')
+                            .replace(/\s+/g, ' ')
+                            .trim();
+                    }
+
+                    function getActiveAudio() {
+                        var audios = document.querySelectorAll('audio');
+                        for (var i = 0; i < audios.length; i++) {
+                            if (!audios[i].paused && audios[i].readyState >= 1) return audios[i];
+                        }
+                        for (var j = 0; j < audios.length; j++) {
+                            if (audios[j].currentSrc && Number.isFinite(audios[j].duration) && audios[j].duration > 0) return audios[j];
+                        }
+                        return audios.length > 0 ? audios[0] : null;
                     }
 
                     function readCache() {
@@ -93,14 +121,14 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                    function writeCache(key, lines) {
+                    function writeCache(cacheId, lines) {
                         try {
                             var db = readCache();
                             var keys = Object.keys(db);
-                            if (keys.length >= 50 && !db[key]) {
+                            if (keys.length >= 60 && !db[cacheId]) {
                                 delete db[keys[0]];
                             }
-                            db[key] = { lines: lines, ts: Date.now() };
+                            db[cacheId] = { lines: lines, ts: Date.now() };
                             localStorage.setItem(CACHE_KEY, JSON.stringify(db));
                         } catch (e) {}
                     }
@@ -171,8 +199,32 @@ class MainActivity : AppCompatActivity() {
                         return [];
                     }
 
-                    function pushLyricsToNative(key, lines, status) {
-                        currentLyricsState = { key: key, lines: lines || [], status: status };
+                    function pickBestLrclibSearch(list, targetDurSec) {
+                        if (!Array.isArray(list) || list.length === 0) return null;
+                        var best = null;
+                        var bestDelta = 99999;
+                        for (var i = 0; i < list.length; i++) {
+                            var item = list[i];
+                            if (!item || !item.syncedLyrics) continue;
+                            var lines = parseLrcText(item.syncedLyrics);
+                            if (lines.length < 3) continue;
+                            var candDur = Number(item.duration) || 0;
+                            var delta = (targetDurSec > 0 && candDur > 0) ? Math.abs(candDur - targetDurSec) : 12;
+                            if (delta < bestDelta) {
+                                bestDelta = delta;
+                                best = { lines: lines, delta: delta };
+                            }
+                        }
+                        return best;
+                    }
+
+                    function pushLyricsToNative(key, lines, status, score) {
+                        currentLyricsState = {
+                            key: key,
+                            lines: lines || [],
+                            status: status,
+                            score: typeof score === 'number' ? score : 9999
+                        };
                         if (window.WanzifyNative && window.WanzifyNative.setSyncedLyrics) {
                             try {
                                 window.WanzifyNative.setSyncedLyrics(
@@ -184,59 +236,119 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                    window.__wanzifyTriggerLyricsFetch = fetchLyricsForTrack;
-                    function fetchLyricsForTrack(title, artist) {
-                        if (!title || title === 'WANZIFY') return;
-                        var key = normKey(title, artist);
-                        if (currentLyricsState.key === key && (currentLyricsState.status === 'ready' || currentLyricsState.status === 'loading')) {
-                            return;
-                        }
+                    function runFetchWithDuration(title, artist, key, durSec) {
+                        var durBucket = durSec > 0 ? Math.round(durSec / 5) : 0;
+                        var cacheId = key + '|' + durBucket;
 
                         var db = readCache();
-                        if (db[key] && Array.isArray(db[key].lines) && db[key].lines.length > 0) {
-                            pushLyricsToNative(key, db[key].lines, 'ready');
+                        if (db[cacheId] && Array.isArray(db[cacheId].lines) && db[cacheId].lines.length > 0) {
+                            pushLyricsToNative(key, db[cacheId].lines, 'ready', 0);
                             return;
                         }
 
                         activeFetchKey = key;
-                        pushLyricsToNative(key, [], 'loading');
+                        if (currentLyricsState.key !== key) {
+                            pushLyricsToNative(key, [], 'loading', 9999);
+                        }
 
-                        var audio = document.querySelector('audio');
-                        var durSec = (audio && Number.isFinite(audio.duration) && audio.duration > 0)
-                            ? Math.round(audio.duration)
-                            : 0;
+                        var cTitle = cleanTitle(title) || title;
+                        var cArtist = cleanArtist(artist && artist !== 'WANZIFY' ? artist : '');
+                        var qTitle = encodeURIComponent(cTitle);
+                        var qArtist = encodeURIComponent(cArtist);
 
-                        var qTitle = encodeURIComponent(title);
-                        var qArtist = encodeURIComponent(artist && artist !== 'WANZIFY' ? artist : '');
                         var internalUrl = '/api/music/lyrics?title=' + qTitle + '&artist=' + qArtist + (durSec > 0 ? '&duration=' + durSec : '');
-                        var lrclibUrl = 'https://lrclib.net/api/get?track_name=' + qTitle + '&artist_name=' + qArtist + (durSec > 0 ? '&duration=' + durSec : '');
+                        var lrclibGetUrl = 'https://lrclib.net/api/get?track_name=' + qTitle + '&artist_name=' + qArtist + (durSec > 0 ? '&duration=' + durSec : '');
+                        var lrclibSearchUrl = 'https://lrclib.net/api/search?q=' + encodeURIComponent((cTitle + ' ' + cArtist).trim());
 
-                        var resolved = false;
-                        var completedCount = 0;
-                        function handleCandidate(lines, isPrimary) {
-                            completedCount++;
-                            if (activeFetchKey !== key || !lines || lines.length === 0) {
-                                if (!resolved && completedCount >= 2 && activeFetchKey === key) {
-                                    pushLyricsToNative(key, [], 'unavailable');
+                        var bestScore = 99999;
+                        var hasAny = false;
+                        var finished = 0;
+
+                        function acceptCandidate(lines, deltaScore) {
+                            finished++;
+                            if (activeFetchKey !== key) return;
+                            if (lines && lines.length >= 2) {
+                                // Tolak LRC jika timestamp terakhir jauh melampaui durasi lagu
+                                var lastSec = lines[lines.length - 1].t / 1000;
+                                var plausible = (durSec <= 0) || (lastSec <= durSec + 18);
+                                var score = plausible ? deltaScore : deltaScore + 40;
+                                if (!hasAny || score < bestScore) {
+                                    hasAny = true;
+                                    bestScore = score;
+                                    writeCache(cacheId, lines);
+                                    pushLyricsToNative(key, lines, 'ready', score);
                                 }
-                                return;
                             }
-                            if (!resolved) {
-                                resolved = true;
-                                writeCache(key, lines);
-                                pushLyricsToNative(key, lines, 'ready');
+                            if (!hasAny && finished >= 3 && activeFetchKey === key) {
+                                pushLyricsToNative(key, [], 'unavailable', 9999);
                             }
                         }
 
-                        fetch(internalUrl)
-                            .then(function(res) { return res.ok ? res.json() : null; })
-                            .then(function(data) { handleCandidate(normalizeApiPayload(data), true); })
-                            .catch(function() { handleCandidate([], true); });
+                        // 1. LRCLIB exact get (paling akurat jika cocok durasi)
+                        fetch(lrclibGetUrl)
+                            .then(function(r) { return r.ok ? r.json() : null; })
+                            .then(function(d) {
+                                var lines = normalizeApiPayload(d);
+                                var dDur = d && Number(d.duration) ? Math.abs(Number(d.duration) - durSec) : 2;
+                                acceptCandidate(lines, durSec > 0 ? dDur : 2);
+                            })
+                            .catch(function() { acceptCandidate([], 9999); });
 
-                        fetch(lrclibUrl)
-                            .then(function(r2) { return r2.ok ? r2.json() : null; })
-                            .then(function(d2) { handleCandidate(normalizeApiPayload(d2), false); })
-                            .catch(function() { handleCandidate([], false); });
+                        // 2. LRCLIB search (pilih versi paling dekat durasinya untuk lagu cepat/lambat/MV)
+                        fetch(lrclibSearchUrl)
+                            .then(function(r) { return r.ok ? r.json() : null; })
+                            .then(function(list) {
+                                var best = pickBestLrclibSearch(list, durSec);
+                                if (best) {
+                                    acceptCandidate(best.lines, best.delta + 0.5);
+                                } else {
+                                    acceptCandidate([], 9999);
+                                }
+                            })
+                            .catch(function() { acceptCandidate([], 9999); });
+
+                        // 3. API internal WANZIFY
+                        fetch(internalUrl)
+                            .then(function(r) { return r.ok ? r.json() : null; })
+                            .then(function(d) {
+                                var lines = normalizeApiPayload(d);
+                                var dDur = (d && Number(d.duration) && durSec > 0) ? Math.abs(Number(d.duration) - durSec) : 6;
+                                acceptCandidate(lines, dDur + 1.5);
+                            })
+                            .catch(function() { acceptCandidate([], 9999); });
+                    }
+
+                    window.__wanzifyTriggerLyricsFetch = fetchLyricsForTrack;
+                    function fetchLyricsForTrack(title, artist) {
+                        if (!title || title === 'WANZIFY') return;
+                        var key = normKey(title, artist);
+                        if (currentLyricsState.key === key && currentLyricsState.status === 'ready' && currentLyricsState.score <= 3) {
+                            return;
+                        }
+                        if (pendingDurTimer) {
+                            clearTimeout(pendingDurTimer);
+                            pendingDurTimer = null;
+                        }
+
+                        var audio = getActiveAudio();
+                        var durSec = (audio && Number.isFinite(audio.duration) && audio.duration > 10)
+                            ? Math.round(audio.duration)
+                            : 0;
+
+                        if (durSec > 0) {
+                            runFetchWithDuration(title, artist, key, durSec);
+                        } else {
+                            // Tunggu singkat max 600ms agar durasi audio asli terbaca terlebih dulu
+                            pushLyricsToNative(key, [], 'loading', 9999);
+                            activeFetchKey = key;
+                            pendingDurTimer = setTimeout(function() {
+                                pendingDurTimer = null;
+                                if (activeFetchKey !== key) return;
+                                var a2 = getActiveAudio();
+                                var d2 = (a2 && Number.isFinite(a2.duration) && a2.duration > 10) ? Math.round(a2.duration) : 0;
+                                runFetchWithDuration(title, artist, key, d2);
+                            }, 600);
+                        }
                     }
 
                     if (window.fetch && !window.__wanzifyFetchHooked) {
@@ -256,8 +368,7 @@ class MainActivity : AppCompatActivity() {
                                             var a = (ms && ms.metadata && ms.metadata.artist) ? ms.metadata.artist : '';
                                             if (t && lines.length > 0 && currentLyricsState.status !== 'ready') {
                                                 var k = normKey(t, a);
-                                                writeCache(k, lines);
-                                                pushLyricsToNative(k, lines, 'ready');
+                                                pushLyricsToNative(k, lines, 'ready', 8);
                                             }
                                         }).catch(function() {});
                                     } catch (e) {}
@@ -268,49 +379,62 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     var boundAudio = null;
+                    var lastPosSentAt = 0;
                     function bindAudioSync() {
-                        var audios = document.querySelectorAll('audio');
-                        var audio = null;
-                        for (var aIdx = 0; aIdx < audios.length; aIdx++) {
-                            if (!audios[aIdx].paused && audios[aIdx].readyState >= 1) { audio = audios[aIdx]; break; }
-                        }
-                        if (!audio) {
-                            for (var aIdx2 = 0; aIdx2 < audios.length; aIdx2++) {
-                                if (audios[aIdx2].currentSrc && audios[aIdx2].duration > 0) { audio = audios[aIdx2]; break; }
-                            }
-                        }
-                        if (!audio && audios.length > 0) audio = audios[0];
+                        var audio = getActiveAudio();
                         if (!audio || audio === boundAudio) return;
                         boundAudio = audio;
-                        var syncPos = function() {
+
+                        var syncPos = function(force) {
                             if (!window.WanzifyNative || !window.WanzifyNative.updatePosition) return;
+                            var now = Date.now();
+                            if (!force && (now - lastPosSentAt) < 180) return;
+                            lastPosSentAt = now;
                             var cur = Number(audio.currentTime) || 0;
                             var dur = Number.isFinite(audio.duration) ? audio.duration : 0;
                             var rate = Number(audio.playbackRate) || 1;
                             window.WanzifyNative.updatePosition(cur * 1000, dur * 1000, rate);
+                            if (window.WanzifyNative.setPlaybackRate) {
+                                window.WanzifyNative.setPlaybackRate(rate);
+                            }
                         };
+
                         audio.addEventListener('play', function() {
-                            syncPos();
+                            syncPos(true);
                             if (window.WanzifyNative && window.WanzifyNative.updatePlaybackState) {
                                 window.WanzifyNative.updatePlaybackState('playing');
                             }
                         });
                         audio.addEventListener('pause', function() {
-                            syncPos();
+                            syncPos(true);
                             if (window.WanzifyNative && window.WanzifyNative.updatePlaybackState) {
                                 window.WanzifyNative.updatePlaybackState('paused');
                             }
                         });
-                        audio.addEventListener('seeked', syncPos);
-                        audio.addEventListener('timeupdate', syncPos);
+                        audio.addEventListener('seeked', function() { syncPos(true); });
+                        audio.addEventListener('timeupdate', function() { syncPos(false); });
+                        audio.addEventListener('ratechange', function() { syncPos(true); });
+                        audio.addEventListener('loadedmetadata', function() {
+                            syncPos(true);
+                            var ms = navigator.mediaSession;
+                            if (ms && ms.metadata && ms.metadata.title && pendingDurTimer) {
+                                clearTimeout(pendingDurTimer);
+                                pendingDurTimer = null;
+                                var t = ms.metadata.title;
+                                var a = ms.metadata.artist || 'WANZIFY';
+                                var d = Number.isFinite(audio.duration) && audio.duration > 10 ? Math.round(audio.duration) : 0;
+                                runFetchWithDuration(t, a, normKey(t, a), d);
+                            }
+                        });
+                        audio.addEventListener('durationchange', function() { syncPos(true); });
                         audio.addEventListener('playing', function() {
-                            syncPos();
+                            syncPos(true);
                             if (window.WanzifyNative && window.WanzifyNative.setBuffering) {
                                 window.WanzifyNative.setBuffering(false);
                             }
                         });
                         audio.addEventListener('waiting', function() {
-                            syncPos();
+                            syncPos(true);
                             if (window.WanzifyNative && window.WanzifyNative.setBuffering) {
                                 window.WanzifyNative.setBuffering(true);
                             }
@@ -320,8 +444,6 @@ class MainActivity : AppCompatActivity() {
                                 window.WanzifyNative.setBuffering(true);
                             }
                         });
-                        audio.addEventListener('loadedmetadata', syncPos);
-                        audio.addEventListener('durationchange', syncPos);
                     }
 
                     var lastMetaKey = '';
@@ -362,7 +484,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         } catch (e) {}
-                    }, 500);
+                    }, 400);
                 })();
 
                 // Tahan ikon Pengaturan (pojok kanan atas) 0.5 detik untuk buka Pengaturan Dynamic Island
@@ -1021,6 +1143,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setBuffering(buffering: Boolean) {
             MediaBridge.service?.getDynamicIsland()?.setBuffering(buffering)
+        }
+
+        @JavascriptInterface
+        fun setPlaybackRate(rate: Double) {
+            MediaBridge.service?.getDynamicIsland()?.setPlaybackRate(rate.toFloat())
         }
 
         @JavascriptInterface

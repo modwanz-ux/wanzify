@@ -57,8 +57,8 @@ class DynamicIslandOverlay(private val context: Context) {
 
     companion object {
         private const val PREFS_NAME = "wanzify_dynamic_island_v5"
-        private const val LYRICS_CACHE_PREFS = "wanzify_synced_lyrics_cache_v1"
-        private const val MAX_CACHED_TRACKS = 40
+        private const val LYRICS_CACHE_PREFS = "wanzify_synced_lyrics_cache_v2"
+        private const val MAX_CACHED_TRACKS = 50
 
         private const val KEY_ENABLED = "enabled"
         private const val KEY_MODE = "mode" // "always" | "background"
@@ -90,6 +90,7 @@ class DynamicIslandOverlay(private val context: Context) {
         private const val WAVEFORM_FRAME_INTERVAL_NS = 41_000_000L // ~24fps
         private const val KARAOKE_FRAME_INTERVAL_NS = 33_000_000L  // ~30fps
         private const val COMPACT_PROGRESS_INTERVAL_MS = 250L
+        private const val AUDIO_LOOKAHEAD_MS = 90L
     }
 
     /** Kurva pegas halus khas iOS */
@@ -105,15 +106,14 @@ class DynamicIslandOverlay(private val context: Context) {
     }
 
     /**
-     * Tampilan Lirik Karaoke Real-Time (Zero-Allocation per Frame):
-     * - Progressive sweep kiri-ke-kanan (abu-abu redup -> putih terang)
-     * - Auto-scroll horizontal mengikuti posisi kata + edge fade lembut
-     * - Transisi geser naik + crossfade halus saat berpindah baris
+     * Tampilan Lirik Karaoke Adaptif (Lagu Lambat & Cepat):
+     * - Kecepatan transisi & scroll otomatis menyesuaikan durasi tiap baris
+     * - Sapuan progresif kiri-ke-kanan bebas jitter dengan dukungan playbackRate
      */
     private inner class KaraokeLyricView(ctx: Context) : View(ctx) {
         private val featherPx = dpF(14f)
         private val fadeEdgeW = dpF(14f)
-        private val slideTravelPx = dpF(8f)
+        private val slideTravelPx = dpF(7.5f)
 
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -152,6 +152,7 @@ class DynamicIslandOverlay(private val context: Context) {
         private var lineEndMs = 3500L
         private var anchorPosMs = 0L
         private var anchorElapsedMs = SystemClock.elapsedRealtime()
+        private var playbackRate = 1.0f
         private var playing = false
 
         private var sliceStart = 0f
@@ -161,7 +162,7 @@ class DynamicIslandOverlay(private val context: Context) {
         private var peakProgress = 0f
         private var transitionProgress = 1f
         private var transitionStartMs = 0L
-        private val transitionDurationMs = 230L
+        private var transitionDurationMs = 190L
 
         private var running = false
         private var lastFrameNs = 0L
@@ -218,6 +219,12 @@ class DynamicIslandOverlay(private val context: Context) {
             invalidate()
         }
 
+        fun resetProgressFloor() {
+            peakProgress = 0f
+            currentScroll = 0f
+            invalidate()
+        }
+
         fun setLine(
             text: String,
             startMs: Long,
@@ -227,8 +234,12 @@ class DynamicIslandOverlay(private val context: Context) {
         ) {
             val changed = (text != currentText)
             lineStartMs = startMs
-            lineEndMs = endMs.coerceAtLeast(startMs + 600L)
+            lineEndMs = endMs.coerceAtLeast(startMs + 220L)
             isStatusText = status
+
+            // Transisi adaptif: cepat & tajam untuk rap/upbeat, halus untuk lagu lambat
+            val spanMs = (lineEndMs - lineStartMs).coerceAtLeast(220L)
+            transitionDurationMs = (spanMs * 0.24f).toLong().coerceIn(85L, 210L)
 
             if (changed) {
                 if (animate && currentText.isNotEmpty() && text.isNotEmpty()) {
@@ -253,14 +264,15 @@ class DynamicIslandOverlay(private val context: Context) {
             }
         }
 
-        fun resetProgressFloor() {
-            peakProgress = 0f
-            currentScroll = 0f
-            invalidate()
-        }
-
-        fun syncPlayback(livePosMs: Long, isNowPlaying: Boolean, forceSeek: Boolean = false) {
+        fun syncPlayback(
+            livePosMs: Long,
+            isNowPlaying: Boolean,
+            rate: Float = 1.0f,
+            forceSeek: Boolean = false
+        ) {
             val clamped = livePosMs.coerceAtLeast(0L)
+            playbackRate = rate.coerceIn(0.25f, 3.0f)
+
             if (forceSeek) {
                 peakProgress = 0f
                 currentScroll = 0f
@@ -268,14 +280,14 @@ class DynamicIslandOverlay(private val context: Context) {
                 anchorElapsedMs = SystemClock.elapsedRealtime()
             } else {
                 val curLive = if (playing) {
-                    anchorPosMs + (SystemClock.elapsedRealtime() - anchorElapsedMs).coerceAtLeast(0L)
+                    anchorPosMs + ((SystemClock.elapsedRealtime() - anchorElapsedMs).coerceAtLeast(0L) * playbackRate).toLong()
                 } else {
                     anchorPosMs
                 }
-                if (isNowPlaying && playing && clamped < curLive && (curLive - clamped) < 1500L) {
+                if (isNowPlaying && playing && clamped < curLive && (curLive - clamped) < 1200L) {
                     anchorPosMs = curLive
                 } else {
-                    if (clamped + 1500L < curLive) {
+                    if (clamped + 1200L < curLive) {
                         peakProgress = 0f
                         currentScroll = 0f
                     }
@@ -283,6 +295,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 }
                 anchorElapsedMs = SystemClock.elapsedRealtime()
             }
+
             playing = isNowPlaying
             if (isAttachedToWindow && visibility == VISIBLE && ((playing && !isStatusText && currentText.isNotEmpty()) || transitionProgress < 1f)) {
                 startLoop()
@@ -342,11 +355,11 @@ class DynamicIslandOverlay(private val context: Context) {
             val inv = 1f - t
             val ease = 1f - inv * inv * inv
 
-            // 1. Gambar baris lama yang meluncur naik & memudar
+            // 1. Baris lama meluncur naik & memudar
             if (outgoingText.isNotEmpty() && t < 1f) {
                 outgoingPaint.shader = null
                 outgoingPaint.color = Color.WHITE
-                outgoingPaint.alpha = ((1f - ease) * 210f).toInt().coerceIn(0, 255)
+                outgoingPaint.alpha = ((1f - ease) * 200f).toInt().coerceIn(0, 255)
                 canvas.save()
                 canvas.translate(-outgoingScroll, -slideTravelPx * ease)
                 canvas.drawText(outgoingText, 0f, baseY, outgoingPaint)
@@ -355,14 +368,14 @@ class DynamicIslandOverlay(private val context: Context) {
 
             if (currentText.isEmpty()) return
 
-            // 2. Hitung progres karaoke & posisi auto-scroll horizontal
+            // 2. Hitung progres karaoke & scroll adaptif sesuai tempo baris
             val liveMs = if (playing) {
-                anchorPosMs + (SystemClock.elapsedRealtime() - anchorElapsedMs).coerceAtLeast(0L)
+                anchorPosMs + ((SystemClock.elapsedRealtime() - anchorElapsedMs).coerceAtLeast(0L) * playbackRate).toLong()
             } else {
                 anchorPosMs
             }
 
-            val span = (lineEndMs - lineStartMs).coerceAtLeast(600L).toFloat()
+            val span = (lineEndMs - lineStartMs).coerceAtLeast(220L).toFloat()
             val rawProgress = ((liveMs - lineStartMs).toFloat() / span).coerceIn(0f, 1f)
             if (playing) {
                 if (rawProgress > peakProgress) peakProgress = rawProgress
@@ -377,15 +390,22 @@ class DynamicIslandOverlay(private val context: Context) {
             val highlightX = -featherPx + (currentTextWidth + featherPx * 2f) * progress
 
             if (maxScroll > 1f && !isStatusText) {
-                val targetScroll = (highlightX - w * 0.45f).coerceIn(0f, maxScroll)
+                // Lagu cepat: fokus lebih ke kiri & respons scroll lebih sigap agar teks depan terlihat
+                val focusRatio = if (span < 1800f) 0.34f else 0.44f
+                val scrollLerp = when {
+                    span < 1600f -> 0.42f
+                    span < 3500f -> 0.26f
+                    else -> 0.15f
+                }
+                val targetScroll = (highlightX - w * focusRatio).coerceIn(0f, maxScroll)
                 if (!playing || targetScroll >= currentScroll) {
-                    currentScroll += (targetScroll - currentScroll) * 0.16f
+                    currentScroll += (targetScroll - currentScroll) * scrollLerp
                 }
             } else {
                 currentScroll = 0f
             }
 
-            // 3. Gambar baris aktif dengan shader karaoke kiri-ke-kanan
+            // 3. Gambar baris aktif dengan shader sapuan kiri-ke-kanan
             val incomingAlpha = (ease * 255f).toInt().coerceIn(0, 255)
             val incomingOffsetY = slideTravelPx * (1f - ease)
 
@@ -405,7 +425,7 @@ class DynamicIslandOverlay(private val context: Context) {
             canvas.drawText(currentText, 0f, baseY, textPaint)
             canvas.restore()
 
-            // 4. Edge fade lembut di sisi kiri/kanan saat teks menggulir
+            // 4. Edge fade lembut saat teks panjang menggulir
             if (currentScroll > 1f) {
                 canvas.drawRect(0f, 0f, fadeEdgeW, h, leftFadePaint)
             }
@@ -586,7 +606,7 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Progress Bar compact tipis 4fps hemat CPU */
+    /** Progress Bar compact tipis hemat CPU */
     private inner class CompactProgressBarView(ctx: Context) : View(ctx) {
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -755,7 +775,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var lastAppliedX = Int.MIN_VALUE
     private var lastAppliedY = Int.MIN_VALUE
 
-    // State media & Dynamic Lyrics Karaoke Engine
+    // State media & Dynamic Lyrics Adaptive Engine
     private var currentTitle = "WANZIFY"
     private var currentArtist = "Siap memutar musik"
     private var currentTrackKey = ""
@@ -771,6 +791,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var currentAccentColor = DEFAULT_ACCENT
     private var isPlaying = false
     private var isBuffering = false
+    private var currentPlaybackRate = 1.0f
     private var isLiked = false
     private var currentPositionMs = 0L
     private var positionAnchorElapsedMs = SystemClock.elapsedRealtime()
@@ -791,7 +812,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var pillWaveform: AudioWaveformView? = null
     private var compactProgressBar: CompactProgressBarView? = null
 
-    // Layer Expanded (dengan Karaoke Lyric di bawah nama artis seperti video referensi 2)
+    // Layer Expanded
     private var expandedContent: LinearLayout? = null
     private var expArtView: ImageView? = null
     private var expTitleView: TextView? = null
@@ -824,7 +845,15 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Ticker progres & sinkronisasi lirik real-time berbasis posisi pemutaran lagu */
+    /** Penjadwal eksak milidetik untuk perpindahan baris lirik (presisi untuk lagu cepat & hemat CPU untuk lagu lambat) */
+    private val exactLyricSwitchRunnable = Runnable {
+        if (!isAttached || !isPlaying || isBuffering || !isScreenInteractive || !hasActiveTrack) return@Runnable
+        if (!isSeeking && (isExpanded || getTextMode() == "lyrics")) {
+            syncLyricForPosition(computeLivePositionMs(), animate = true)
+        }
+    }
+
+    /** Ticker progres bar ringan */
     private val progressTicker = object : Runnable {
         override fun run() {
             if (!isAttached || !isPlaying || !isScreenInteractive || !hasActiveTrack) return
@@ -840,16 +869,11 @@ class DynamicIslandOverlay(private val context: Context) {
                 if (isExpanded) {
                     expProgressBar?.progressRatio = ratio
                     updateTimeLabelsIfChanged(livePos, currentDurationMs)
-                    syncLyricForPosition(livePos, animate = true)
                 } else {
                     compactProgressBar?.setProgressRatio(ratio)
-                    if (getTextMode() == "lyrics") {
-                        syncLyricForPosition(livePos, animate = true)
-                    }
                 }
             }
 
-            // 250ms menjaga pergantian baris lirik selalu presisi di mode compact maupun expanded
             mainHandler.postDelayed(this, COMPACT_PROGRESS_INTERVAL_MS)
         }
     }
@@ -857,11 +881,12 @@ class DynamicIslandOverlay(private val context: Context) {
     private fun computeLivePositionMs(): Long {
         if (!isPlaying || isBuffering) return currentPositionMs
         val elapsed = (SystemClock.elapsedRealtime() - positionAnchorElapsedMs).coerceAtLeast(0L)
-        val live = currentPositionMs + elapsed
+        val scaled = (elapsed * currentPlaybackRate).toLong()
+        val live = currentPositionMs + scaled
         return if (currentDurationMs > 0L) live.coerceAtMost(currentDurationMs) else live
     }
 
-    private fun syncProgressFromAnchor() {
+    private fun syncProgressFromAnchor(forceSeek: Boolean = false) {
         val livePos = computeLivePositionMs()
         val ratio = if (currentDurationMs > 0L) {
             (livePos.toFloat() / currentDurationMs.toFloat()).coerceIn(0f, 1f)
@@ -871,11 +896,11 @@ class DynamicIslandOverlay(private val context: Context) {
         compactProgressBar?.setProgressRatio(ratio)
         expProgressBar?.progressRatio = ratio
         updateTimeLabelsIfChanged(livePos, currentDurationMs)
-        syncLyricForPosition(livePos, animate = false)
+        syncLyricForPosition(livePos, animate = false, forceSeek = forceSeek)
     }
 
     // =========================================================================
-    // CACHE & SINKRONISASI LIRIK LRC
+    // CACHE & MESIN SINKRONISASI LIRIK ADAPTIF (LAMBAT & CEPAT)
     // =========================================================================
 
     private fun normalizeTrackKey(title: String, artist: String): String {
@@ -930,7 +955,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    /** Kompatibilitas overload setFetchingLyrics */
     fun setFetchingLyrics(fetching: Boolean = true) {
         mainHandler.post {
             if (fetching) {
@@ -956,7 +980,6 @@ class DynamicIslandOverlay(private val context: Context) {
         setSyncedLyrics(key, "[]", "loading")
     }
 
-    /** Menerima payload lirik LRC dari pemutar web / API lirik */
     fun setSyncedLyrics(trackKey: String, payloadJson: String, status: String) {
         mainHandler.post {
             val normalizedKey = trackKey.trim().lowercase(Locale.US)
@@ -973,7 +996,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     if (normalizedKey.isNotEmpty()) {
                         saveLyricsToCache(normalizedKey, payloadJson)
                     }
-                    syncLyricForPosition(computeLivePositionMs(), animate = false)
+                    syncLyricForPosition(computeLivePositionMs(), animate = false, forceSeek = true)
                 } else {
                     lyricEntries = emptyList()
                     lyricsStatus = "unavailable"
@@ -1005,11 +1028,10 @@ class DynamicIslandOverlay(private val context: Context) {
             pillKaraokeLyric?.resetProgressFloor()
             pillRightKaraokeLyric?.resetProgressFloor()
             expKaraokeLyric?.resetProgressFloor()
-            syncLyricForPosition(computeLivePositionMs(), animate = false)
+            syncLyricForPosition(computeLivePositionMs(), animate = false, forceSeek = true)
         }
     }
 
-    /** Fallback kompatibilitas jika DOM mengirim baris lirik aktif langsung */
     fun updateLyricLine(line: String) {
         val cleaned = line.trim()
         if (cleaned.isEmpty() || cleaned == currentLyricLine) return
@@ -1019,7 +1041,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 currentLyricLine = cleaned
                 val nowPos = computeLivePositionMs()
                 currentLineStartMs = nowPos
-                currentLineEndMs = nowPos + 3500L
+                currentLineEndMs = nowPos + (1400L + cleaned.length * 140L).coerceIn(2000L, 7000L)
                 applyLyricToAllViews(animate = true)
             }
         }
@@ -1043,12 +1065,51 @@ class DynamicIslandOverlay(private val context: Context) {
         return result
     }
 
-    private fun syncLyricForPosition(rawPosMs: Long, animate: Boolean) {
+    /** Menghitung durasi sapuan karaoke ideal untuk lagu cepat (rap) maupun lagu lambat (balada) */
+    private fun computeAdaptiveLineEndMs(entry: LyricEntry, nextTimeMs: Long?): Long {
+        val start = entry.timeMs
+        val charCount = entry.text.trim().length.coerceAtLeast(1)
+        val estimatedVocalMs = (1400L + charCount * 140L).coerceIn(2200L, 10_500L)
+
+        if (nextTimeMs != null && nextTimeMs > start) {
+            val actualGap = nextTimeMs - start
+            val sweepDuration = when {
+                // Lagu cepat / rap: sapuan tuntas tepat sebelum baris berikutnya masuk
+                actualGap <= 2600L -> (actualGap * 0.94f).toLong().coerceAtLeast(220L)
+                // Tempo sedang
+                actualGap <= 5000L -> (actualGap * 0.92f).toLong()
+                // Lagu lambat / jeda musik panjang: tidak menyeret sapuan selama jeda instrumental
+                else -> minOf((actualGap * 0.90f).toLong(), estimatedVocalMs).coerceAtLeast(2200L)
+            }
+            return start + sweepDuration
+        }
+
+        val remaining = if (currentDurationMs > start) currentDurationMs - start else estimatedVocalMs
+        return start + minOf(remaining, estimatedVocalMs).coerceAtLeast(1500L)
+    }
+
+    private fun scheduleNextLyricSwitch(effectivePosMs: Long, currentIdx: Int) {
+        mainHandler.removeCallbacks(exactLyricSwitchRunnable)
+        if (!isAttached || !isPlaying || isBuffering || !isScreenInteractive || lyricEntries.isEmpty()) return
+        if (!isExpanded && getTextMode() != "lyrics") return
+
+        val nextIdx = if (currentIdx < 0) 0 else currentIdx + 1
+        if (nextIdx >= lyricEntries.size) return
+
+        val nextTimeMs = lyricEntries[nextIdx].timeMs
+        val diffSongMs = nextTimeMs - effectivePosMs
+        val rate = currentPlaybackRate.coerceIn(0.25f, 3.0f)
+        val delayRealMs = (diffSongMs / rate).toLong().coerceIn(16L, 60_000L)
+        mainHandler.postDelayed(exactLyricSwitchRunnable, delayRealMs)
+    }
+
+    private fun syncLyricForPosition(rawPosMs: Long, animate: Boolean, forceSeek: Boolean = false) {
         if (!hasActiveTrack) return
 
-        val effectivePos = (rawPosMs + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
+        val effectivePos = (rawPosMs + lyricSyncOffsetMs + AUDIO_LOOKAHEAD_MS).coerceAtLeast(0L)
 
         if (lyricEntries.isEmpty()) {
+            mainHandler.removeCallbacks(exactLyricSwitchRunnable)
             val fallbackText = when (lyricsStatus) {
                 "unavailable" -> "Lyrics unavailable"
                 "loading" -> "Memuat lirik..."
@@ -1059,53 +1120,50 @@ class DynamicIslandOverlay(private val context: Context) {
             if (changed) {
                 applyLyricToAllViews(animate = animate)
             } else {
-                pushPlaybackPosToKaraokeViews(effectivePos)
+                pushPlaybackPosToKaraokeViews(effectivePos, forceSeek)
             }
             return
         }
 
         val idx = findActiveLyricIndex(lyricEntries, effectivePos)
+        scheduleNextLyricSwitch(effectivePos, idx)
+
         if (idx == lastActiveLyricIndex && currentLyricLine.isNotEmpty()) {
-            pushPlaybackPosToKaraokeViews(effectivePos)
+            pushPlaybackPosToKaraokeViews(effectivePos, forceSeek)
             return
         }
         lastActiveLyricIndex = idx
 
         val nextText: String
         if (idx >= 0 && idx < lyricEntries.size) {
-            nextText = lyricEntries[idx].text
-            currentLineStartMs = lyricEntries[idx].timeMs
-            val rawEnd = if (idx + 1 < lyricEntries.size) {
-                lyricEntries[idx + 1].timeMs
-            } else {
-                val songEnd = if (currentDurationMs > currentLineStartMs) currentDurationMs else currentLineStartMs + 4500L
-                minOf(songEnd, currentLineStartMs + 5500L)
-            }
-            // Batasi rentang sapuan agar tetap natural saat ada jeda instrumental panjang
-            currentLineEndMs = rawEnd.coerceIn(currentLineStartMs + 800L, currentLineStartMs + 18000L)
+            val entry = lyricEntries[idx]
+            val nextStart = if (idx + 1 < lyricEntries.size) lyricEntries[idx + 1].timeMs else null
+            nextText = entry.text
+            currentLineStartMs = entry.timeMs
+            currentLineEndMs = computeAdaptiveLineEndMs(entry, nextStart)
         } else {
-            nextText = if (lyricEntries[0].timeMs > 3200L) "♪ •••" else lyricEntries[0].text
+            nextText = if (lyricEntries[0].timeMs > 3000L) "♪ •••" else lyricEntries[0].text
             currentLineStartMs = 0L
-            currentLineEndMs = lyricEntries[0].timeMs.coerceAtLeast(1500L)
+            currentLineEndMs = lyricEntries[0].timeMs.coerceAtLeast(1000L)
         }
 
         currentLyricLine = nextText
         applyLyricToAllViews(animate = animate)
-        pushPlaybackPosToKaraokeViews(effectivePos)
+        pushPlaybackPosToKaraokeViews(effectivePos, forceSeek)
     }
 
-    private fun pushPlaybackPosToKaraokeViews(effectivePosMs: Long) {
-        val activePlay = isPlaying && isScreenInteractive
+    private fun pushPlaybackPosToKaraokeViews(effectivePosMs: Long, forceSeek: Boolean = false) {
+        val activePlay = isPlaying && !isBuffering && isScreenInteractive
         if (isExpanded) {
-            expKaraokeLyric?.syncPlayback(effectivePosMs, activePlay)
+            expKaraokeLyric?.syncPlayback(effectivePosMs, activePlay, currentPlaybackRate, forceSeek)
             pillKaraokeLyric?.stop()
             pillRightKaraokeLyric?.stop()
         } else {
             expKaraokeLyric?.stop()
             if (getTextMode() == "lyrics") {
-                pillKaraokeLyric?.syncPlayback(effectivePosMs, activePlay)
+                pillKaraokeLyric?.syncPlayback(effectivePosMs, activePlay, currentPlaybackRate, forceSeek)
                 if (pillRightKaraokeLyric?.visibility == View.VISIBLE) {
-                    pillRightKaraokeLyric?.syncPlayback(effectivePosMs, activePlay)
+                    pillRightKaraokeLyric?.syncPlayback(effectivePosMs, activePlay, currentPlaybackRate, forceSeek)
                 }
             } else {
                 pillKaraokeLyric?.stop()
@@ -1422,6 +1480,9 @@ class DynamicIslandOverlay(private val context: Context) {
             lyricSyncOffsetMs = 0L
             currentLineStartMs = 0L
             currentLineEndMs = 3500L
+            currentPositionMs = 0L
+            positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+            mainHandler.removeCallbacks(exactLyricSwitchRunnable)
 
             val cached = if (hasActiveTrack) loadLyricsFromCache(nextKey) else null
             if (!cached.isNullOrEmpty()) {
@@ -1437,7 +1498,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
         mainHandler.post {
             if (hasActiveTrack) {
-                syncLyricForPosition(computeLivePositionMs(), animate = false)
+                syncLyricForPosition(computeLivePositionMs(), animate = false, forceSeek = trackChanged)
             }
             updateCompactContentAndLayout(animateText = false)
             updateExpandedLyricView(animate = false)
@@ -1478,8 +1539,29 @@ class DynamicIslandOverlay(private val context: Context) {
         positionAnchorElapsedMs = SystemClock.elapsedRealtime()
         mainHandler.post {
             if (isAttached) {
-                val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
+                if (buffering) {
+                    mainHandler.removeCallbacks(exactLyricSwitchRunnable)
+                }
+                val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + AUDIO_LOOKAHEAD_MS).coerceAtLeast(0L)
                 pushPlaybackPosToKaraokeViews(effectivePos)
+                if (!buffering) {
+                    scheduleNextLyricSwitch(effectivePos, lastActiveLyricIndex)
+                }
+            }
+        }
+    }
+
+    fun setPlaybackRate(rate: Float) {
+        val safeRate = rate.coerceIn(0.25f, 3.0f)
+        if (abs(currentPlaybackRate - safeRate) < 0.01f) return
+        if (isPlaying && !isBuffering) {
+            currentPositionMs = computeLivePositionMs()
+            positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+        }
+        currentPlaybackRate = safeRate
+        mainHandler.post {
+            if (isAttached) {
+                syncLyricForPosition(computeLivePositionMs(), animate = false)
             }
         }
     }
@@ -1514,9 +1596,9 @@ class DynamicIslandOverlay(private val context: Context) {
             val prevLive = computeLivePositionMs()
             val isMinorBackwardJitter = isPlaying && !isBuffering &&
                 incoming < prevLive &&
-                (prevLive - incoming) < 1800L &&
-                !(incoming < 1200L && prevLive > 4000L)
-            val isRealBackwardSeek = incoming + 1800L < prevLive || (incoming < 1200L && prevLive > 4000L)
+                (prevLive - incoming) < 1200L &&
+                !(incoming < 1200L && prevLive > 3500L)
+            val isRealBackwardSeek = incoming + 1200L < prevLive || (incoming < 1200L && prevLive > 3500L)
 
             if (!isMinorBackwardJitter) {
                 currentPositionMs = incoming
@@ -1531,7 +1613,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     pillRightKaraokeLyric?.resetProgressFloor()
                     expKaraokeLyric?.resetProgressFloor()
                 }
-                syncProgressFromAnchor()
+                syncProgressFromAnchor(forceSeek = isRealBackwardSeek)
             }
         }
     }
@@ -1576,6 +1658,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
     private fun stopAllRunningAnimations() {
         mainHandler.removeCallbacks(progressTicker)
+        mainHandler.removeCallbacks(exactLyricSwitchRunnable)
         pillWaveform?.stop()
         expWaveform?.stop()
         pillKaraokeLyric?.stop()
@@ -1585,6 +1668,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
     private fun restartTimersAndAnimations() {
         mainHandler.removeCallbacks(progressTicker)
+        mainHandler.removeCallbacks(exactLyricSwitchRunnable)
         isScreenInteractive = powerManager.isInteractive
 
         if (!isAttached || !isScreenInteractive) {
@@ -1596,10 +1680,12 @@ class DynamicIslandOverlay(private val context: Context) {
         pillWaveform?.setPlaying(animateWave && !isExpanded && isShowEqualizer())
         expWaveform?.setPlaying(animateWave && isExpanded)
 
-        val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
+        val livePos = computeLivePositionMs()
+        val effectivePos = (livePos + lyricSyncOffsetMs + AUDIO_LOOKAHEAD_MS).coerceAtLeast(0L)
         pushPlaybackPosToKaraokeViews(effectivePos)
 
         if (isPlaying && hasActiveTrack) {
+            scheduleNextLyricSwitch(effectivePos, lastActiveLyricIndex)
             mainHandler.postDelayed(progressTicker, COMPACT_PROGRESS_INTERVAL_MS)
         } else {
             syncProgressFromAnchor()
@@ -1843,6 +1929,21 @@ class DynamicIslandOverlay(private val context: Context) {
         islandShell?.invalidateOutline()
     }
 
+    private fun computeResponsiveLyricTextSp(isSplit: Boolean): Float {
+        val hDp = getPillHeightDp().toFloat()
+        val wDp = getPillWidthDp().toFloat()
+        val hNorm = ((hDp - 28f) / (54f - 28f)).coerceIn(0f, 1f)
+        val wNorm = ((wDp - 110f) / (250f - 110f)).coerceIn(0f, 1f)
+        val baseFromHeight = 9.5f + hNorm * 7.5f
+        val widthFactor = 0.85f + wNorm * 0.23f
+        val splitFactor = if (isSplit) 0.90f else 1.0f
+        return (baseFromHeight * widthFactor * splitFactor).coerceIn(9.0f, 18.5f)
+    }
+
+    private fun computeCompactLyricRowHeightPx(): Int {
+        return (dp(getPillHeightDp()) - dp(9)).coerceAtLeast(dp(18))
+    }
+
     private fun applyCompactDimensionsImmediate() {
         val shell = islandShell ?: return
         val w = dp(getPillWidthDp())
@@ -1957,7 +2058,7 @@ class DynamicIslandOverlay(private val context: Context) {
         islandShell = shell
 
         // ==================================================================
-        // LAYER 1: COMPACT PILL (Dengan Karaoke Lyric Sweep ala Referensi 1)
+        // LAYER 1: COMPACT PILL
         // ==================================================================
         val compactWrap = FrameLayout(context).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -2025,10 +2126,11 @@ class DynamicIslandOverlay(private val context: Context) {
         pTextCol.addView(pTitle)
         pTextCol.addView(pArtist)
 
+        val initLyricH = computeCompactLyricRowHeightPx()
         val pKaraoke = KaraokeLyricView(context).apply {
-            setTextSizeSp(11.2f)
+            setTextSizeSp(computeResponsiveLyricTextSp(false))
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(0, dp(22), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, initLyricH, 1f)
         }
         pillKaraokeLyric = pKaraoke
 
@@ -2039,9 +2141,9 @@ class DynamicIslandOverlay(private val context: Context) {
         pillCameraGapSpacer = gapSpacer
 
         val pRightKaraoke = KaraokeLyricView(context).apply {
-            setTextSizeSp(10.8f)
+            setTextSizeSp(computeResponsiveLyricTextSp(true))
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(0, dp(22), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, initLyricH, 1f)
         }
         pillRightKaraokeLyric = pRightKaraoke
 
@@ -2178,7 +2280,7 @@ class DynamicIslandOverlay(private val context: Context) {
         compactWrapper = compactWrap
 
         // ==================================================================
-        // LAYER 2: EXPANDED CARD (Dengan Lirik Karaoke di Bawah Artis — Ref 2)
+        // LAYER 2: EXPANDED CARD
         // ==================================================================
         val expanded = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -2261,7 +2363,6 @@ class DynamicIslandOverlay(private val context: Context) {
         }
         expArtistView = eArtist
 
-        // Baris Lirik Karaoke Real-Time pada Kartu Expanded (sesuai Video Referensi 2)
         val eKaraoke = KaraokeLyricView(context).apply {
             setTextSizeSp(12.2f)
             layoutParams = LinearLayout.LayoutParams(
@@ -2302,7 +2403,11 @@ class DynamicIslandOverlay(private val context: Context) {
                     val target = (currentDurationMs * ratio).toLong()
                     currentPositionMs = target
                     positionAnchorElapsedMs = SystemClock.elapsedRealtime()
-                    syncProgressFromAnchor()
+                    lastActiveLyricIndex = -2
+                    expKaraokeLyric?.resetProgressFloor()
+                    pillKaraokeLyric?.resetProgressFloor()
+                    pillRightKaraokeLyric?.resetProgressFloor()
+                    syncProgressFromAnchor(forceSeek = true)
                     MediaBridge.dispatchCommand("seekto", target)
                 }
             }
@@ -2587,7 +2692,6 @@ class DynamicIslandOverlay(private val context: Context) {
         syncProgressFromAnchor()
     }
 
-    /** Memperbarui baris lirik karaoke pada Kartu Expanded (Referensi 2) */
     private fun updateExpandedLyricView(animate: Boolean) {
         val view = expKaraokeLyric ?: return
         if (!hasActiveTrack) {
@@ -2603,12 +2707,11 @@ class DynamicIslandOverlay(private val context: Context) {
         view.setProgressSlice(0f, 1f)
         view.setLine(displayLine, currentLineStartMs, currentLineEndMs, isStatus, animate)
         if (isExpanded) {
-            val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
-            view.syncPlayback(effectivePos, isPlaying && isScreenInteractive)
+            val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + AUDIO_LOOKAHEAD_MS).coerceAtLeast(0L)
+            view.syncPlayback(effectivePos, isPlaying && !isBuffering && isScreenInteractive, currentPlaybackRate)
         }
     }
 
-    /** Memperbarui isi & tata letak kapsul compact (Referensi 1) */
     private fun updateCompactContentAndLayout(animateText: Boolean = false) {
         val active = hasActiveTrack
         val showCover = isShowCover()
@@ -2636,7 +2739,6 @@ class DynamicIslandOverlay(private val context: Context) {
         val isLyricsMode = active && textMode == "lyrics"
 
         if (!isLyricsMode) {
-            // Mode Judul atau Idle
             pillKaraokeLyric?.visibility = View.GONE
             pillKaraokeLyric?.stop()
             pillCameraGapSpacer?.visibility = View.GONE
@@ -2660,7 +2762,6 @@ class DynamicIslandOverlay(private val context: Context) {
             return
         }
 
-        // Mode Lirik Karaoke (Referensi 1)
         pillLeftTextCol?.visibility = View.GONE
 
         val displayLine = currentLyricLine.ifBlank {
@@ -2673,8 +2774,9 @@ class DynamicIslandOverlay(private val context: Context) {
         val lyricBoxH = computeCompactLyricRowHeightPx()
         pillKaraokeLyric?.layoutParams = LinearLayout.LayoutParams(0, lyricBoxH, 1f)
         pillRightKaraokeLyric?.layoutParams = LinearLayout.LayoutParams(0, lyricBoxH, 1f)
-        val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
-        val activePlay = isPlaying && isScreenInteractive && !isExpanded
+
+        val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + AUDIO_LOOKAHEAD_MS).coerceAtLeast(0L)
+        val activePlay = isPlaying && !isBuffering && isScreenInteractive && !isExpanded
 
         if (canSplitAroundCamera) {
             val (leftPart, rightPart) = splitTextAroundCamera(displayLine)
@@ -2682,7 +2784,7 @@ class DynamicIslandOverlay(private val context: Context) {
             pillKaraokeLyric?.setTextSizeSp(textSizeSp)
             pillKaraokeLyric?.setProgressSlice(0f, if (rightPart.isNotEmpty()) 0.5f else 1f)
             pillKaraokeLyric?.setLine(leftPart, currentLineStartMs, currentLineEndMs, false, animateText)
-            pillKaraokeLyric?.syncPlayback(effectivePos, activePlay)
+            pillKaraokeLyric?.syncPlayback(effectivePos, activePlay, currentPlaybackRate)
 
             pillCameraGapSpacer?.visibility = View.VISIBLE
             pillCameraGapSpacer?.layoutParams = LinearLayout.LayoutParams(dp(gapDp), dp(1))
@@ -2692,7 +2794,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 pillRightKaraokeLyric?.setTextSizeSp(textSizeSp)
                 pillRightKaraokeLyric?.setProgressSlice(0.5f, 1f)
                 pillRightKaraokeLyric?.setLine(rightPart, currentLineStartMs, currentLineEndMs, false, animateText)
-                pillRightKaraokeLyric?.syncPlayback(effectivePos, activePlay)
+                pillRightKaraokeLyric?.syncPlayback(effectivePos, activePlay, currentPlaybackRate)
             } else {
                 pillRightKaraokeLyric?.visibility = View.GONE
                 pillRightKaraokeLyric?.stop()
@@ -2706,24 +2808,8 @@ class DynamicIslandOverlay(private val context: Context) {
             pillKaraokeLyric?.setTextSizeSp(textSizeSp)
             pillKaraokeLyric?.setProgressSlice(0f, 1f)
             pillKaraokeLyric?.setLine(displayLine, currentLineStartMs, currentLineEndMs, isStatus, animateText)
-            pillKaraokeLyric?.syncPlayback(effectivePos, activePlay)
+            pillKaraokeLyric?.syncPlayback(effectivePos, activePlay, currentPlaybackRate)
         }
-    }
-
-    /** Menghitung ukuran huruf lirik yang proporsional dengan tinggi & lebar kapsul */
-    private fun computeResponsiveLyricTextSp(isSplit: Boolean): Float {
-        val hDp = getPillHeightDp().toFloat()
-        val wDp = getPillWidthDp().toFloat()
-        val hNorm = ((hDp - 28f) / (54f - 28f)).coerceIn(0f, 1f)
-        val wNorm = ((wDp - 110f) / (250f - 110f)).coerceIn(0f, 1f)
-        val baseFromHeight = 9.5f + hNorm * 7.5f // 28dp -> 9.5sp, 36dp -> 11.8sp, 54dp -> 17.0sp
-        val widthFactor = 0.85f + wNorm * 0.23f  // Menyesuaikan lebar kapsul (110dp..250dp+)
-        val splitFactor = if (isSplit) 0.90f else 1.0f
-        return (baseFromHeight * widthFactor * splitFactor).coerceIn(9.0f, 18.5f)
-    }
-
-    private fun computeCompactLyricRowHeightPx(): Int {
-        return (dp(getPillHeightDp()) - dp(9)).coerceAtLeast(dp(18))
     }
 
     private fun splitTextAroundCamera(text: String): Pair<String, String> {
