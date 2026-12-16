@@ -1,3 +1,4 @@
+import WanzifyLyricsProvider from "../components/WanzifyLyricsProvider";
 import type { Metadata, Viewport } from 'next';
 import { Plus_Jakarta_Sans, DM_Sans, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
@@ -72,6 +73,7 @@ export default function RootLayout({
         suppressHydrationWarning
       >
         {children}
+        <WanzifyLyricsProvider />
       </body>
     </html>
   );

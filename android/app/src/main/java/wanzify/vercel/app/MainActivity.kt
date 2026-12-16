@@ -321,6 +321,10 @@ class MainActivity : AppCompatActivity() {
                     window.__wanzifyTriggerLyricsFetch = fetchLyricsForTrack;
                     function fetchLyricsForTrack(title, artist) {
                         if (!title || title === 'WANZIFY') return;
+                        if (window.__wanzifyLyricsHub && typeof window.__wanzifyLyricsHub.loadTrack === 'function') {
+                            window.__wanzifyLyricsHub.loadTrack(title, artist, false);
+                            return;
+                        }
                         var key = normKey(title, artist);
                         if (currentLyricsState.key === key && currentLyricsState.status === 'ready' && currentLyricsState.score <= 3) {
                             return;
@@ -394,6 +398,9 @@ class MainActivity : AppCompatActivity() {
                             var dur = Number.isFinite(audio.duration) ? audio.duration : 0;
                             var rate = Number(audio.playbackRate) || 1;
                             window.WanzifyNative.updatePosition(cur * 1000, dur * 1000, rate);
+                            if (!audio.paused && audio.readyState >= 3 && window.WanzifyNative.setBuffering) {
+                                window.WanzifyNative.setBuffering(false);
+                            }
                             if (window.WanzifyNative.setPlaybackRate) {
                                 window.WanzifyNative.setPlaybackRate(rate);
                             }
@@ -435,15 +442,11 @@ class MainActivity : AppCompatActivity() {
                         });
                         audio.addEventListener('waiting', function() {
                             syncPos(true);
-                            if (window.WanzifyNative && window.WanzifyNative.setBuffering) {
+                            if (audio.readyState < 3 && window.WanzifyNative && window.WanzifyNative.setBuffering) {
                                 window.WanzifyNative.setBuffering(true);
                             }
                         });
-                        audio.addEventListener('stalled', function() {
-                            if (window.WanzifyNative && window.WanzifyNative.setBuffering) {
-                                window.WanzifyNative.setBuffering(true);
-                            }
-                        });
+                        // stalled diabaikan agar clock audio tidak membeku saat prefetch
                     }
 
                     var lastMetaKey = '';

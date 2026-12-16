@@ -965,7 +965,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 }
             } else if (lyricEntries.isEmpty() && lyricsStatus == "loading") {
                 lyricsStatus = "unavailable"
-                currentLyricLine = "Lyrics unavailable"
+                currentLyricLine = "Lyrics Not Available"
                 applyLyricToAllViews(animate = true)
             }
         }
@@ -1000,13 +1000,13 @@ class DynamicIslandOverlay(private val context: Context) {
                 } else {
                     lyricEntries = emptyList()
                     lyricsStatus = "unavailable"
-                    currentLyricLine = "Lyrics unavailable"
+                    currentLyricLine = "Lyrics Not Available"
                     applyLyricToAllViews(animate = true)
                 }
             } else if (status == "unavailable") {
                 if (lyricEntries.isEmpty()) {
                     lyricsStatus = "unavailable"
-                    currentLyricLine = "Lyrics unavailable"
+                    currentLyricLine = "Lyrics Not Available"
                     applyLyricToAllViews(animate = true)
                 }
             } else if (status == "loading") {
@@ -1111,7 +1111,7 @@ class DynamicIslandOverlay(private val context: Context) {
         if (lyricEntries.isEmpty()) {
             mainHandler.removeCallbacks(exactLyricSwitchRunnable)
             val fallbackText = when (lyricsStatus) {
-                "unavailable" -> "Lyrics unavailable"
+                "unavailable" -> "Lyrics Not Available"
                 "loading" -> "Memuat lirik..."
                 else -> currentLyricLine.ifBlank { "Memuat lirik..." }
             }
@@ -1481,6 +1481,7 @@ class DynamicIslandOverlay(private val context: Context) {
             currentLineStartMs = 0L
             currentLineEndMs = 3500L
             currentPositionMs = 0L
+            isBuffering = false
             positionAnchorElapsedMs = SystemClock.elapsedRealtime()
             mainHandler.removeCallbacks(exactLyricSwitchRunnable)
 
@@ -1503,6 +1504,9 @@ class DynamicIslandOverlay(private val context: Context) {
             updateCompactContentAndLayout(animateText = false)
             updateExpandedLyricView(animate = false)
             if (trackChanged) {
+                pillKaraokeLyric?.resetProgressFloor()
+                pillRightKaraokeLyric?.resetProgressFloor()
+                expKaraokeLyric?.resetProgressFloor()
                 crossfadeText(expTitleView, currentTitle)
                 crossfadeText(expArtistView, currentArtist)
                 if (isAttached && !isExpanded && !prefs.contains(KEY_PILL_WIDTH)) {
@@ -1600,6 +1604,9 @@ class DynamicIslandOverlay(private val context: Context) {
                 !(incoming < 1200L && prevLive > 3500L)
             val isRealBackwardSeek = incoming + 1200L < prevLive || (incoming < 1200L && prevLive > 3500L)
 
+            if (isBuffering && incoming > currentPositionMs + 80L) {
+                isBuffering = false
+            }
             if (!isMinorBackwardJitter) {
                 currentPositionMs = incoming
                 positionAnchorElapsedMs = SystemClock.elapsedRealtime()
@@ -1927,6 +1934,19 @@ class DynamicIslandOverlay(private val context: Context) {
             bg.cornerRadius = r
         }
         islandShell?.invalidateOutline()
+    }
+
+    /** Sesuaikan ukuran font secara otomatis berdasarkan ukuran kapsul DAN panjang baris lirik */
+    private fun computeAdaptiveTextSizeForLine(line: String, isSplit: Boolean): Float {
+        val baseSp = computeResponsiveLyricTextSp(isSplit)
+        val len = line.trim().length
+        val lengthFactor = when {
+            len <= 18 -> 1.04f
+            len <= 30 -> 0.96f
+            len <= 44 -> 0.90f
+            else -> 0.85f
+        }
+        return (baseSp * lengthFactor).coerceIn(8.8f, 18.5f)
     }
 
     private fun computeResponsiveLyricTextSp(isSplit: Boolean): Float {
@@ -2701,9 +2721,9 @@ class DynamicIslandOverlay(private val context: Context) {
         }
         view.visibility = View.VISIBLE
         val displayLine = currentLyricLine.ifBlank {
-            if (lyricsStatus == "unavailable") "Lyrics unavailable" else "Memuat lirik..."
+            if (lyricsStatus == "unavailable") "Lyrics Not Available" else "Memuat lirik..."
         }
-        val isStatus = displayLine == "Lyrics unavailable" || displayLine == "Memuat lirik..." || displayLine == "♪ •••"
+        val isStatus = displayLine == "Lyrics Not Available" || displayLine == "Memuat lirik..." || displayLine == "♪ •••"
         view.setProgressSlice(0f, 1f)
         view.setLine(displayLine, currentLineStartMs, currentLineEndMs, isStatus, animate)
         if (isExpanded) {
@@ -2765,12 +2785,12 @@ class DynamicIslandOverlay(private val context: Context) {
         pillLeftTextCol?.visibility = View.GONE
 
         val displayLine = currentLyricLine.ifBlank {
-            if (lyricsStatus == "unavailable") "Lyrics unavailable" else "Memuat lirik..."
+            if (lyricsStatus == "unavailable") "Lyrics Not Available" else "Memuat lirik..."
         }
-        val isStatus = displayLine == "Lyrics unavailable" || displayLine == "Memuat lirik..." || displayLine == "♪ •••"
+        val isStatus = displayLine == "Lyrics Not Available" || displayLine == "Memuat lirik..." || displayLine == "♪ •••"
         val canSplitAroundCamera = !isStatus && gapDp > 0
 
-        val textSizeSp = computeResponsiveLyricTextSp(canSplitAroundCamera)
+        val textSizeSp = computeAdaptiveTextSizeForLine(displayLine, canSplitAroundCamera)
         val lyricBoxH = computeCompactLyricRowHeightPx()
         pillKaraokeLyric?.layoutParams = LinearLayout.LayoutParams(0, lyricBoxH, 1f)
         pillRightKaraokeLyric?.layoutParams = LinearLayout.LayoutParams(0, lyricBoxH, 1f)
