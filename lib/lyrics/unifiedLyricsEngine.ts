@@ -31,7 +31,7 @@ export interface ManualLyricRecord {
   updatedAt: number;
 }
 
-const CACHE_KEY = "wanzify_unified_lyrics_cache_v3";
+const CACHE_KEY = "wanzify_unified_lyrics_cache_v4";
 const MANUAL_KEY = "wanzify_manual_lyrics_v1";
 const OFFSET_KEY = "wanzify_lyric_offsets_v1";
 const MAX_CACHE = 80;
@@ -46,6 +46,15 @@ export function normalizeTrackKey(title: string, artist: string): string {
 
 export function parseLrcString(lrc: string): UnifiedLyricLine[] {
   if (!lrc || typeof lrc !== "string") return [];
+  let headerOffsetMs = 0;
+  const offMatch = lrc.match(/\[offset:\s*([+-]?\d+)\s*\]/i);
+  if (offMatch) {
+    const parsedOff = parseInt(offMatch[1], 10);
+    if (Number.isFinite(parsedOff) && Math.abs(parsedOff) <= 15000) {
+      headerOffsetMs = parsedOff;
+    }
+  }
+
   const out: UnifiedLyricLine[] = [];
   const rows = lrc.split(/\r?\n/);
   const tagRegex = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
@@ -64,7 +73,7 @@ export function parseLrcString(lrc: string): UnifiedLyricLine[] {
           : frac.length === 2
             ? parseInt(frac, 10) * 10
             : parseInt(frac.slice(0, 3), 10);
-      times.push(min * 60000 + sec * 1000 + ms);
+      times.push(Math.max(0, min * 60000 + sec * 1000 + ms + headerOffsetMs));
     }
     const text = row.replace(tagRegex, "").trim();
     if (times.length > 0 && text.length > 0) {
@@ -73,8 +82,15 @@ export function parseLrcString(lrc: string): UnifiedLyricLine[] {
       }
     }
   }
+
   out.sort((a, b) => a.t - b.t);
-  return out;
+  const deduped: UnifiedLyricLine[] = [];
+  for (const item of out) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && Math.abs(prev.t - item.t) < 120 && prev.l === item.l) continue;
+    deduped.push(item);
+  }
+  return deduped;
 }
 
 /**
@@ -119,13 +135,10 @@ export function alignLinesToAudio(
   }
 
   const ratio = audioDurationSec / lrcDurationSec;
-  const isTempoVariant = variant === "speedup" || variant === "slowdown" || variant === "dj_remix";
+  const shouldScaleSpeedUp = variant === "speedup" && ratio >= 0.64 && ratio <= 0.95;
+  const shouldScaleSlowDown = variant === "slowdown" && ratio >= 1.05 && ratio <= 1.52;
 
-  // Terapkan penskalaan proporsional untuk lagu yang dipercepat / diperlambat
-  if (
-    (isTempoVariant && ratio >= 0.56 && ratio <= 1.68 && Math.abs(ratio - 1) >= 0.035) ||
-    (!isTempoVariant && ((ratio >= 0.62 && ratio <= 0.88) || (ratio >= 1.14 && ratio <= 1.55)))
-  ) {
+  if (shouldScaleSpeedUp || shouldScaleSlowDown) {
     const scaled = rawLines.map((item) => ({
       t: Math.max(0, Math.round(item.t * ratio)),
       l: item.l,

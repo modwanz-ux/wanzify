@@ -237,6 +237,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     function runFetchWithDuration(title, artist, key, durSec) {
+                        if (window.__wanzifyLyricsHub) return; // delegated to hub
                         var durBucket = durSec > 0 ? Math.round(durSec / 5) : 0;
                         var cacheId = key + '|' + durBucket;
 
@@ -361,7 +362,7 @@ class MainActivity : AppCompatActivity() {
                         window.fetch = function(input, init) {
                             var urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
                             var p = origFetch(input, init);
-                            if (urlStr.indexOf('/api/music/lyrics') !== -1) {
+                            if (!window.__wanzifyLyricsHub && urlStr.indexOf('/api/music/lyrics') !== -1) {
                                 p.then(function(res) {
                                     try {
                                         var clone = res.clone();
@@ -390,6 +391,7 @@ class MainActivity : AppCompatActivity() {
                         boundAudio = audio;
 
                         var syncPos = function(force) {
+                            if (window.__wanzifyLyricsHub) return;
                             if (!window.WanzifyNative || !window.WanzifyNative.updatePosition) return;
                             var now = Date.now();
                             if (!force && (now - lastPosSentAt) < 180) return;
@@ -464,7 +466,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
 
-                        if (boundAudio && !boundAudio.paused && window.WanzifyNative && window.WanzifyNative.updatePosition) {
+                        if (!window.__wanzifyLyricsHub && boundAudio && !boundAudio.paused && window.WanzifyNative && window.WanzifyNative.updatePosition) {
                             var cur = Number(boundAudio.currentTime) || 0;
                             var dur = Number.isFinite(boundAudio.duration) ? boundAudio.duration : 0;
                             window.WanzifyNative.updatePosition(cur * 1000, dur * 1000, boundAudio.playbackRate || 1);

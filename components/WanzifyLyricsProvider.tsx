@@ -127,7 +127,7 @@ export default function WanzifyLyricsProvider() {
           type="button"
           onClick={() => setDrawerOpen(true)}
           aria-label="Buka Lirik & Sinkronisasi WANZIFY"
-          className="fixed right-3 bottom-[148px] z-[60] flex items-center gap-1.5 rounded-full border border-white/15 bg-zinc-950/85 px-3 py-1.5 text-[11px] font-medium text-white shadow-lg backdrop-blur-md transition active:scale-95"
+          className="fixed right-0 top-[44%] z-[60] flex items-center gap-1.5 rounded-l-full border border-r-0 border-white/15 bg-zinc-950/80 py-1.5 pr-2.5 pl-3 text-[11px] font-medium text-white shadow-lg backdrop-blur-md transition active:scale-95"
         >
           <span className="inline-block h-2 w-2 rounded-full bg-fuchsia-400" />
           <span>Lirik</span>

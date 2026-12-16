@@ -57,7 +57,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
     companion object {
         private const val PREFS_NAME = "wanzify_dynamic_island_v5"
-        private const val LYRICS_CACHE_PREFS = "wanzify_synced_lyrics_cache_v2"
+        private const val LYRICS_CACHE_PREFS = "wanzify_synced_lyrics_cache_v3"
         private const val MAX_CACHED_TRACKS = 50
 
         private const val KEY_ENABLED = "enabled"
@@ -783,6 +783,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var lyricsStatus: String = "idle" // "idle" | "loading" | "ready" | "unavailable"
     private var lyricSyncOffsetMs: Long = 0L
     private var lastActiveLyricIndex: Int = -2
+    private var lastLyricsPayloadHash: Int = 0
     private var currentLyricLine = ""
     private var currentLineStartMs = 0L
     private var currentLineEndMs = 3500L
@@ -988,8 +989,13 @@ class DynamicIslandOverlay(private val context: Context) {
             }
 
             if (status == "ready") {
+                val payloadHash = (normalizedKey + "|" + payloadJson).hashCode()
+                if (lyricsStatus == "ready" && payloadHash == lastLyricsPayloadHash && lyricEntries.isNotEmpty()) {
+                    return@post
+                }
                 val parsed = parseLyricEntriesJson(payloadJson)
                 if (parsed.isNotEmpty()) {
+                    lastLyricsPayloadHash = payloadHash
                     lyricEntries = parsed
                     lyricsStatus = "ready"
                     lastActiveLyricIndex = -2
@@ -997,20 +1003,20 @@ class DynamicIslandOverlay(private val context: Context) {
                         saveLyricsToCache(normalizedKey, payloadJson)
                     }
                     syncLyricForPosition(computeLivePositionMs(), animate = false, forceSeek = true)
-                } else {
+                } else if (lyricsStatus != "ready") {
                     lyricEntries = emptyList()
                     lyricsStatus = "unavailable"
                     currentLyricLine = "Lyrics Not Available"
                     applyLyricToAllViews(animate = true)
                 }
             } else if (status == "unavailable") {
-                if (lyricEntries.isEmpty()) {
+                if (lyricEntries.isEmpty() && lyricsStatus != "ready") {
                     lyricsStatus = "unavailable"
                     currentLyricLine = "Lyrics Not Available"
                     applyLyricToAllViews(animate = true)
                 }
             } else if (status == "loading") {
-                if (lyricEntries.isEmpty()) {
+                if (lyricEntries.isEmpty() && lyricsStatus != "ready") {
                     lyricsStatus = "loading"
                     currentLyricLine = "Memuat lirik..."
                     applyLyricToAllViews(animate = false)
@@ -1125,7 +1131,12 @@ class DynamicIslandOverlay(private val context: Context) {
             return
         }
 
-        val idx = findActiveLyricIndex(lyricEntries, effectivePos)
+        val rawIdx = findActiveLyricIndex(lyricEntries, effectivePos)
+        val idx = if (!forceSeek && isPlaying && !isBuffering && lastActiveLyricIndex >= 0 && rawIdx in 0 until lastActiveLyricIndex) {
+            lastActiveLyricIndex
+        } else {
+            rawIdx
+        }
         scheduleNextLyricSwitch(effectivePos, idx)
 
         if (idx == lastActiveLyricIndex && currentLyricLine.isNotEmpty()) {
@@ -1477,6 +1488,7 @@ class DynamicIslandOverlay(private val context: Context) {
         if (trackChanged) {
             currentTrackKey = nextKey
             lastActiveLyricIndex = -2
+            lastLyricsPayloadHash = 0
             lyricSyncOffsetMs = 0L
             currentLineStartMs = 0L
             currentLineEndMs = 3500L

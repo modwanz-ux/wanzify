@@ -17,6 +17,7 @@ interface NormalizedQuery {
   rawArtist: string;
   coreTitle: string;
   coreArtist: string;
+  altArtist: string;
   variant: VariantType;
   searchQueries: string[];
 }
@@ -37,7 +38,7 @@ interface LyricCandidate {
 const VARIANT_STRIP_PATTERNS: RegExp[] = [
   /[\(\[\{][^)\]}]*(?:official|music\s*video|lyric|lirik|audio|visualizer|mv|hd|4k|hq|video\s*klip|live|remaster|version|ver\.|edit|remix|slowed|reverb|sped\s*up|speed\s*up|nightcore|cover|acoustic|akustik|karaoke|instrumental|tiktok|viral|full\s*bass|jedag\s*jedug|bass\s*boost|8d|breakbeat|koplo|funkot|mengkane|terbaru|20\d{2})[^)\]}]*[\)\]\}]/gi,
   /\b(?:dj|remix|slow\s*remix|full\s*bass|jedag\s*jedug|jj|mengkane|funkot|breakbeat|koplo|sped\s*up|speed\s*up|slowed(?:\s*\+?\s*reverb)?|slow\s*down|reverb|nightcore|daycore|8d\s*audio|bass\s*boosted|acoustic|akustik|cover(?:\s*by)?|viral\s*tiktok|tiktok\s*viral|lagu\s*tiktok|tiktok|lirik\s*lagu|lirik|lyrics|official\s*(?:music\s*)?(?:video|audio)|visualizer|video\s*klip|mv|hd|4k|hq|terbaru|new\s*version)\b/gi,
-  /\s*(?:\||\/\/|•|–|—)\s*.*$/g,
+  /\s*(?:\||\/\/|•)\s*.*$/g,
 ];
 
 function detectVariant(text: string): VariantType {
@@ -60,8 +61,8 @@ function cleanText(input: string): string {
     .replace(/\b(?:feat\.?|ft\.?|featuring|prod\.?\s*by)\b.*$/i, " ")
     .replace(/[\(\[\{\)\]\}]/g, " ")
     .replace(/[_#~*]+/g, " ")
-    .replace(/\s*[-:]\s*$/g, "")
-    .replace(/^\s*[-:]\s*/g, "")
+    .replace(/\s*[-:–—]\s*$/g, "")
+    .replace(/^\s*[-:–—]\s*/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -69,7 +70,7 @@ function cleanText(input: string): string {
 function cleanArtist(input: string): string {
   const cleaned = String(input || "")
     .replace(/\s*-\s*topic$/i, "")
-    .replace(/\b(?:vevo|official|music|channel|records|entertainment|tv|production|pro|studio|dj|remix)\b/gi, " ")
+    .replace(/\b(?:vevo|official|music|channel|records|entertainment|tv|production|pro|studio|dj|remix|cover)\b/gi, " ")
     .replace(/\b(?:feat\.?|ft\.?|x|&|,)\b.*$/i, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -80,52 +81,43 @@ function normalizeQuery(rawTitle: string, rawArtist: string): NormalizedQuery {
   const combined = `${rawTitle} ${rawArtist}`;
   const variant = detectVariant(combined);
 
-  let workingTitle = rawTitle.trim();
-  let workingArtist = rawArtist.trim();
+  let coreTitle = rawTitle.trim();
+  let coreArtist =
+    rawArtist && rawArtist.trim().toLowerCase() !== "wanzify"
+      ? cleanArtist(rawArtist)
+      : "";
+  let altArtist = "";
 
-  // Tangani format YouTube / Upload: "Artist - Title (Remix)"
-  const dashSplit = workingTitle.split(/\s+-\s+/);
+  // Selalu pisahkan format "Artis Asli - Judul Lagu (Cover/Remix/dll)"
+  // Contoh: "Dhyo Haw - Ada Aku Disini (Acoustic Cover)" oleh channel "Tereza"
+  const dashSplit = coreTitle.split(/\s+[-–—]\s+/);
   if (dashSplit.length >= 2) {
     const left = cleanText(dashSplit[0]);
     const right = cleanText(dashSplit.slice(1).join(" - "));
-    const artistLower = workingArtist.toLowerCase();
-    if (
-      !workingArtist ||
-      artistLower === "wanzify" ||
-      /dj|channel|music|official|viral|tiktok|remix|cover|topic|lyrics|lirik/i.test(artistLower)
-    ) {
-      if (left.length >= 2 && right.length >= 2) {
-        workingArtist = left;
-        workingTitle = right;
+    if (left.length >= 2 && right.length >= 2) {
+      const leftArtist = cleanArtist(left);
+      if (coreArtist && coreArtist.toLowerCase() !== leftArtist.toLowerCase()) {
+        altArtist = coreArtist;
       }
-    } else if (left.toLowerCase().includes(cleanArtist(workingArtist).toLowerCase())) {
-      workingTitle = right;
+      coreArtist = leftArtist;
+      coreTitle = right;
     }
   }
 
-  let coreTitle = cleanText(workingTitle);
-  // Bersihkan awalan "DJ " yang kadang tertinggal
-  coreTitle = coreTitle.replace(/^(?:dj\s+|lagu\s+)/i, "").trim();
-  if (coreTitle.length < 2) coreTitle = rawTitle.trim();
-
-  const coreArtist =
-    workingArtist && workingArtist.toLowerCase() !== "wanzify"
-      ? cleanArtist(workingArtist)
-      : "";
+  coreTitle = cleanText(coreTitle).replace(/^(?:dj\s+|lagu\s+)/i, "").trim();
+  if (coreTitle.length < 2) coreTitle = cleanText(rawTitle) || rawTitle.trim();
 
   const queries = new Set<string>();
   if (coreTitle && coreArtist) queries.add(`${coreTitle} ${coreArtist}`);
+  if (coreTitle && altArtist) queries.add(`${coreTitle} ${altArtist}`);
   if (coreTitle) queries.add(coreTitle);
-
-  // Untuk lagu cover/DJ/TikTok, nama channel upload sering bukan penyanyi asli -> utamakan judul bersih
-  const shortTitle = coreTitle.split(/\s+/).slice(0, 6).join(" ");
-  if (shortTitle.length >= 3) queries.add(shortTitle);
 
   return {
     rawTitle,
     rawArtist,
     coreTitle,
     coreArtist,
+    altArtist,
     variant,
     searchQueries: Array.from(queries).slice(0, 3),
   };
@@ -157,6 +149,35 @@ function tokenSimilarity(a: string, b: string): number {
   return (2 * precision * recall) / (precision + recall);
 }
 
+/** Validasi kualitas LRC agar tidak meloloskan LRC rusak / terpotong / berulang */
+function inspectSyncedLrcQuality(lrc: string): { valid: boolean; lineCount: number; spanSec: number } {
+  if (!lrc || !lrc.includes("[")) return { valid: false, lineCount: 0, spanSec: 0 };
+  const rows = lrc.split(/\r?\n/);
+  const tagRx = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+  const times: number[] = [];
+  const uniqueTexts = new Set<string>();
+
+  for (const row of rows) {
+    let m: RegExpExecArray | null;
+    tagRx.lastIndex = 0;
+    const text = row.replace(tagRx, "").trim();
+    if (!text) continue;
+    tagRx.lastIndex = 0;
+    while ((m = tagRx.exec(row)) !== null) {
+      const sec = (parseInt(m[1], 10) || 0) * 60 + (parseInt(m[2], 10) || 0);
+      times.push(sec);
+      uniqueTexts.add(text.toLowerCase());
+    }
+  }
+
+  if (times.length < 4 || uniqueTexts.size < 3) {
+    return { valid: false, lineCount: times.length, spanSec: 0 };
+  }
+  times.sort((a, b) => a - b);
+  const spanSec = times[times.length - 1] - times[0];
+  return { valid: spanSec >= 15, lineCount: times.length, spanSec };
+}
+
 function scoreCandidate(
   cand: { trackName?: string; artistName?: string; duration?: number; syncedLyrics?: string; plainLyrics?: string },
   norm: NormalizedQuery,
@@ -170,59 +191,54 @@ function scoreCandidate(
     tokenSimilarity(norm.rawTitle, cand.trackName || "")
   );
 
-  // Tolak tegas lagu yang berbeda judulnya agar tidak menampilkan lirik salah
-  const minTitleSim = norm.coreTitle.split(/\s+/).length <= 2 ? 0.65 : 0.48;
+  const minTitleSim = norm.coreTitle.split(/\s+/).length <= 2 ? 0.65 : 0.5;
   if (titleSim < minTitleSim) return -1;
 
-  const artistSim =
-    norm.coreArtist && cArtist
-      ? tokenSimilarity(norm.coreArtist, cArtist)
-      : 0.4;
+  const primaryArtistSim =
+    norm.coreArtist && cArtist ? tokenSimilarity(norm.coreArtist, cArtist) : 0;
+  const altArtistSim =
+    norm.altArtist && cArtist ? tokenSimilarity(norm.altArtist, cArtist) : 0;
+  const artistSim = Math.max(primaryArtistSim, altArtistSim);
 
-  // Untuk lagu original, pastikan artis tidak sepenuhnya bertabrakan jika judul terlalu umum (1 kata)
-  if (
-    norm.variant === "original" &&
-    norm.coreTitle.split(/\s+/).length === 1 &&
-    norm.coreArtist &&
-    cArtist &&
-    artistSim < 0.25 &&
-    titleSim < 0.95
-  ) {
+  // Jika artis asli diketahui (misal "Dhyo Haw"), tolak tegas lagu milik artis lain
+  // meski judulnya persis sama agar tidak pernah menampilkan lirik lagu lain
+  if (norm.coreArtist && cArtist && artistSim < 0.25 && titleSim < 0.99) {
     return -1;
   }
 
-  let score = titleSim * 65 + artistSim * 25;
+  let score = titleSim * 60 + primaryArtistSim * 35 + altArtistSim * 15;
+  if (norm.coreArtist && cArtist && primaryArtistSim === 0 && altArtistSim === 0) {
+    score -= 28;
+  }
 
-  // Prioritaskan lirik tersinkronisasi (LRC)
-  if (cand.syncedLyrics && cand.syncedLyrics.includes("[")) {
-    score += 24;
-  } else if (cand.plainLyrics && cand.plainLyrics.trim().length > 25) {
+  const lrcQuality = inspectSyncedLrcQuality(cand.syncedLyrics || "");
+  if (lrcQuality.valid) {
+    score += 26;
+  } else if (cand.plainLyrics && cand.plainLyrics.trim().length > 30) {
     score += 6;
   } else {
     return -1;
   }
 
-  // Penilaian durasi (toleran untuk Speed Up / Slow Down / DJ Remix)
   const candDur = Number(cand.duration) || 0;
   if (targetDurationSec > 10 && candDur > 10) {
     const delta = Math.abs(candDur - targetDurationSec);
     const ratio = targetDurationSec / candDur;
 
     if (norm.variant === "speedup") {
-      // Audio speed up biasanya 0.62x - 0.96x dari durasi original
-      if (ratio >= 0.58 && ratio <= 1.02) score += 12;
-      else score -= 10;
+      if (ratio >= 0.62 && ratio <= 0.98) score += 12;
+      else score -= 8;
     } else if (norm.variant === "slowdown") {
-      // Audio slow down biasanya 1.04x - 1.55x dari durasi original
-      if (ratio >= 1.0 && ratio <= 1.62) score += 12;
-      else score -= 10;
-    } else if (norm.variant === "dj_remix") {
-      if (ratio >= 0.55 && ratio <= 1.85) score += 8;
+      if (ratio >= 1.02 && ratio <= 1.55) score += 12;
+      else score -= 8;
+    } else if (norm.variant === "cover" || norm.variant === "acoustic" || norm.variant === "dj_remix") {
+      if (delta <= 15) score += 10;
+      else if (delta <= 45) score += 4;
     } else {
       if (delta <= 3) score += 18;
       else if (delta <= 8) score += 12;
       else if (delta <= 16) score += 5;
-      else if (delta > 60) score -= 15;
+      else if (delta > 60) score -= 14;
     }
   }
 
@@ -236,7 +252,7 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 5500): Promise<unkn
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
-        "User-Agent": "WANZIFY-Music/2.0 (https://wanzify.vercel.app)",
+        "User-Agent": "WANZIFY-Music/2.1 (https://wanzify.vercel.app)",
         Accept: "application/json",
       },
       cache: "no-store",
@@ -266,7 +282,6 @@ export async function GET(request: Request) {
       );
     }
 
-    // Mode pencarian manual untuk UI modal "Cari Lirik Manual"
     if (mode === "search") {
       const q = customQuery || `${rawTitle} ${rawArtist}`.trim();
       const data = await fetchJsonWithTimeout(
@@ -285,7 +300,7 @@ export async function GET(request: Request) {
           duration: Number(item.duration) || 0,
           syncedLyrics: String(item.syncedLyrics || ""),
           plainLyrics: String(item.plainLyrics || ""),
-          isSynced: Boolean(item.syncedLyrics && String(item.syncedLyrics).includes("[")),
+          isSynced: inspectSyncedLrcQuality(String(item.syncedLyrics || "")).valid,
           source: "lrclib",
           score: item.syncedLyrics ? 100 : 50,
         }))
@@ -304,7 +319,6 @@ export async function GET(request: Request) {
       });
     }
 
-    // Mode otomatis untuk semua jenis lagu
     const norm = normalizeQuery(rawTitle, rawArtist);
     const urls: string[] = [];
 
@@ -315,6 +329,9 @@ export async function GET(request: Request) {
           : "";
       urls.push(
         `https://lrclib.net/api/get?track_name=${encodeURIComponent(norm.coreTitle)}&artist_name=${encodeURIComponent(norm.coreArtist)}${durPart}`
+      );
+      urls.push(
+        `https://lrclib.net/api/search?track_name=${encodeURIComponent(norm.coreTitle)}&artist_name=${encodeURIComponent(norm.coreArtist)}`
       );
     }
     for (const q of norm.searchQueries) {
@@ -346,11 +363,11 @@ export async function GET(request: Request) {
         };
 
         const sc = scoreCandidate(candObj, norm, targetDuration);
-        if (sc > 0) {
+        if (sc > 25) {
           scored.push({
             id,
             ...candObj,
-            isSynced: candObj.syncedLyrics.includes("["),
+            isSynced: inspectSyncedLrcQuality(candObj.syncedLyrics).valid,
             source: "lrclib",
             score: sc,
           });
@@ -360,7 +377,6 @@ export async function GET(request: Request) {
 
     scored.sort((a, b) => b.score - a.score);
 
-    // Fallback ke lyrics.ovh (plain lyrics) hanya jika LRCLIB tidak menemukan hasil valid
     if (scored.length === 0 && norm.coreTitle && norm.coreArtist) {
       const ovh = (await fetchJsonWithTimeout(
         `https://api.lyrics.ovh/v1/${encodeURIComponent(norm.coreArtist)}/${encodeURIComponent(norm.coreTitle)}`,
