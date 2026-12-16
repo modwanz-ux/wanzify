@@ -746,7 +746,7 @@ export function NowPlayingSheet() {
                     neutralColor={settings.lyricsNeutralColor}
                     clickToSeek={settings.lyricsClickToSeek}
                     autoScroll={settings.lyricsAutoScroll}
-                    globalOffsetMs={settings.lyricsGlobalOffsetMs}
+                    globalOffsetMs={Math.abs(settings.lyricsGlobalOffsetMs || 0) > 15000 ? 0 : (settings.lyricsGlobalOffsetMs || 0)}
                     onSeek={seekTo}
                     onOffsetChange={(nextMs) =>
                       updateSettings({ lyricsGlobalOffsetMs: nextMs })

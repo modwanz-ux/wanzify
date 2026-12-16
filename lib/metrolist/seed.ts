@@ -72,7 +72,7 @@ export const SEED_TRACKS: Track[] = [
     type: 'SONG',
   },
   {
-    videoId: 'UceaB4D0jpo',
+    videoId: '34Na4j8AVgA',
     title: 'Starboy',
     artist: 'The Weeknd feat. Daft Punk',
     artists: [{ artistId: 'UC0WP5P-ufpRfjbNrmOWwLBQ', name: 'The Weeknd' }],

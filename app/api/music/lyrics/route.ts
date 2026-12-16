@@ -79,11 +79,17 @@ export async function GET(request: Request) {
       ? alignLinesToAudioServer(baseMsLines, duration, best.duration || 0, result.variant)
       : { lines: baseMsLines, tempoScale: 1 };
 
-    const lines = aligned.lines.map((item) => {
-      const tVal = TIME_IN_MS ? item.t : Number((item.t / 1000).toFixed(3));
+    const lines = aligned.lines.map((item, idx) => {
+      const tSec = Number((item.t / 1000).toFixed(3));
+      const nextItem = aligned.lines[idx + 1];
+      const endTimeSec = nextItem
+        ? Number((nextItem.t / 1000).toFixed(3))
+        : Number(((item.t + 4000) / 1000).toFixed(3));
       return {
-        time: tVal,
-        startTime: tVal,
+        timeSec: tSec,
+        endTimeSec,
+        time: tSec,
+        startTime: tSec,
         timeMs: item.t,
         startTimeMs: item.t,
         text: item.l,

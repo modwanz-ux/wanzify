@@ -217,6 +217,10 @@ class UnifiedLyricsHub {
   private boundAudio: HTMLAudioElement | null = null;
   private lastNativePosSentAt = 0;
   private lastKnownAudioTime = -1;
+  private msPosSec = 0;
+  private msDurSec = 0;
+  private msRate = 1;
+  private msAnchorAt = 0;
   private pollTimer: number | null = null;
   private started = false;
 
@@ -226,6 +230,7 @@ class UnifiedLyricsHub {
 
     // Bersihkan offset lama yang korup (misalnya bug 88s di localStorage lama)
     this.sanitizeLegacyOffsets();
+    this.hookMediaSessionPosition();
 
     // Pasang global reference agar Android WebView & komponen lain berbagi 1 sumber kebenaran
     (window as unknown as Record<string, unknown>).__wanzifyLyricsHub = this;
@@ -236,8 +241,106 @@ class UnifiedLyricsHub {
     this.tick();
   }
 
+  private hookMediaSessionPosition() {
+    try {
+      const ms = typeof navigator !== "undefined" ? navigator.mediaSession : null;
+      if (!ms || typeof ms.setPositionState !== "function") return;
+      const rawMs = ms as unknown as Record<string, unknown>;
+      if (rawMs.__wanzifyHubPosHooked) return;
+      rawMs.__wanzifyHubPosHooked = true;
+
+      const origSetPos = ms.setPositionState.bind(ms);
+      ms.setPositionState = (state?: MediaPositionState) => {
+        try {
+          if (state) {
+            const dur = Number(state.duration) || 0;
+            const pos = Number(state.position) || 0;
+            const rate = Number(state.playbackRate) || 1;
+            if (dur > 0) this.msDurSec = dur;
+            this.msPosSec = Math.max(0, pos);
+            this.msRate = rate > 0 ? rate : 1;
+            this.msAnchorAt = Date.now();
+            this.updateActiveLineFromAudio(this.getActiveAudio());
+          }
+        } catch {
+          // ignore
+        }
+        return origSetPos(state);
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  private getLivePlaybackSec(): number {
+    const a = this.getActiveAudio();
+    if (a && Number.isFinite(a.duration) && a.duration > 0) {
+      return Number.isFinite(a.currentTime) ? a.currentTime : 0;
+    }
+    if (this.msAnchorAt > 0) {
+      const ms = typeof navigator !== "undefined" ? navigator.mediaSession : null;
+      const isPlaying = ms?.playbackState === "playing";
+      const elapsedSec = isPlaying ? Math.max(0, (Date.now() - this.msAnchorAt) / 1000) * this.msRate : 0;
+      const live = this.msPosSec + elapsedSec;
+      return this.msDurSec > 0 ? Math.min(live, this.msDurSec) : live;
+    }
+    return 0;
+  }
+
+  private getLiveDurationSec(): number {
+    const a = this.getActiveAudio();
+    if (a && Number.isFinite(a.duration) && a.duration > 10) {
+      return Math.round(a.duration);
+    }
+    return this.msDurSec > 10 ? Math.round(this.msDurSec) : 0;
+  }
+
   private sanitizeLegacyOffsets() {
     try {
+            // Perbaiki cache localStorage lama (Starboy dengan videoId Rockstar & lyricsGlobalOffsetMs ekstrem)
+      const seedFixed = localStorage.getItem("wanzify_starboy_seed_fix_v1");
+      if (!seedFixed) {
+        const patchNode = (node: unknown): boolean => {
+          if (!node || typeof node !== "object") return false;
+          let changed = false;
+          if (Array.isArray(node)) {
+            for (const item of node) {
+              if (patchNode(item)) changed = true;
+            }
+            return changed;
+          }
+          const rec = node as Record<string, unknown>;
+          if (rec.videoId === "UceaB4D0jpo" && typeof rec.title === "string" && /starboy/i.test(rec.title)) {
+            rec.videoId = "34Na4j8AVgA";
+            changed = true;
+          }
+          if (typeof rec.lyricsGlobalOffsetMs === "number" && Math.abs(rec.lyricsGlobalOffsetMs) > 15000) {
+            rec.lyricsGlobalOffsetMs = 0;
+            changed = true;
+          }
+          for (const key of Object.keys(rec)) {
+            if (patchNode(rec[key])) changed = true;
+          }
+          return changed;
+        };
+
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          const raw = localStorage.getItem(k);
+          if (!raw || (raw.indexOf("UceaB4D0jpo") === -1 && raw.indexOf("lyricsGlobalOffsetMs") === -1)) continue;
+          try {
+            const parsed = JSON.parse(raw);
+            if (patchNode(parsed)) {
+              localStorage.setItem(k, JSON.stringify(parsed));
+            }
+          } catch {
+            // ignore
+          }
+        }
+        localStorage.setItem("wanzify_starboy_seed_fix_v1", "1");
+      }
+
       const migrated = localStorage.getItem("wanzify_lyrics_clean_v5");
       const keysToRemove: string[] = [];
 
@@ -312,8 +415,7 @@ class UnifiedLyricsHub {
   }
 
   public getCurrentAudioTimeMs(): number {
-    const a = this.getActiveAudio();
-    return a && Number.isFinite(a.currentTime) ? Math.round(a.currentTime * 1000) : 0;
+    return Math.round(this.getLivePlaybackSec() * 1000);
   }
 
   private emit() {
@@ -421,8 +523,11 @@ class UnifiedLyricsHub {
   }
 
   private updateActiveLineFromAudio(audio: HTMLAudioElement | null) {
-    if (!audio || this.state.lines.length === 0) return;
-    const posMs = Math.max(0, Math.round(audio.currentTime * 1000) + this.state.offsetMs + 90);
+    if (this.state.lines.length === 0) return;
+    const liveSec = audio && Number.isFinite(audio.duration) && audio.duration > 0
+      ? audio.currentTime
+      : this.getLivePlaybackSec();
+    const posMs = Math.max(0, Math.round(liveSec * 1000) + this.state.offsetMs + 90);
     const idx = findActiveIndex(this.state.lines, posMs);
     const nextLine = idx >= 0 && idx < this.state.lines.length ? this.state.lines[idx].l : "";
     if (idx !== this.state.activeIndex || nextLine !== this.state.activeLine) {
@@ -437,12 +542,14 @@ class UnifiedLyricsHub {
 
   private tick() {
     const audio = this.getActiveAudio();
-    if (audio) {
+    if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
       this.bindAudioElement(audio);
       if (!audio.paused) {
         this.pushNativeAudioPosition(audio, false);
         this.updateActiveLineFromAudio(audio);
       }
+    } else if (this.msAnchorAt > 0) {
+      this.updateActiveLineFromAudio(null);
     }
 
     const ms = typeof navigator !== "undefined" ? navigator.mediaSession : null;
@@ -534,7 +641,7 @@ class UnifiedLyricsHub {
   public async loadTrack(title: string, artist: string, forceRefresh = false) {
     const key = normalizeTrackKey(title, artist);
     const audio = this.getActiveAudio();
-    const audioDur = audio && Number.isFinite(audio.duration) && audio.duration > 10 ? Math.round(audio.duration) : 0;
+    const audioDur = this.getLiveDurationSec();
     const savedOffset = this.getSavedOffsetMs(key);
 
     // Batalkan request lagu sebelumnya agar tidak menimpa lagu baru
