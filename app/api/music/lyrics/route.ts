@@ -78,7 +78,7 @@ export async function GET(request: Request) {
       ? parsedSynced
       : buildPlainFallbackMsLines(best.plainLyrics || "", duration);
     const aligned = isSynced
-      ? alignLinesToAudioServer(baseMsLines, duration, best.duration || 0, result.variant)
+      ? alignLinesToAudioServer(baseMsLines, duration, best.duration || 0, result.variant, videoId)
       : { lines: baseMsLines, tempoScale: 1 };
 
     const lines = aligned.lines.map((item, idx) => {

@@ -183,6 +183,33 @@ export function inspectSyncedLrcQuality(lrc: string): { valid: boolean; lineCoun
   return { valid: times[times.length - 1] - times[0] >= 15, lineCount: times.length, spanSec: times[times.length - 1] - times[0] };
 }
 
+const KNOWN_MV_INTRO_OFFSETS_MS: Record<string, number> = {
+  "34Na4j8AVgA": 43000, // The Weeknd - Starboy (Official Video) 43s cinematic intro
+};
+
+export function getKnownVideoIntroOffsetMs(videoId?: string, lrcDurationSec = 0): number {
+  const cleanId = String(videoId || "").trim();
+  if (!cleanId) return 0;
+  const known = KNOWN_MV_INTRO_OFFSETS_MS[cleanId] || 0;
+  if (known <= 0) return 0;
+  // Hanya geser jika LRC berasal dari versi studio (bukan yang sudah versi MV panjang)
+  if (lrcDurationSec > 0 && lrcDurationSec >= 255) return 0;
+  return known;
+}
+
+export function isNonVocalLyricLine(text: string, timeMs: number): boolean {
+  const s = text.trim();
+  if (!s) return true;
+  if (/^[♪♫♬♩🎵🎶•·.\-_*~\s()\[\]]+$/.test(s)) return true;
+  if (/^[\(\[\s]*(?:intro|outro|instrumental|interlude|music|musik|beat|solo|fade\s*out)[\)\]\s]*$/i.test(s)) {
+    return true;
+  }
+  if (timeMs < 15000 && /^(?:lyrics?\s*by|composed\s*by|written\s*by|prod(?:uced)?\s*by|作词|作曲|编曲)/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
 export function parseLrcToMsLines(lrc: string): ServerLyricLine[] {
   if (!lrc || typeof lrc !== "string") return [];
   let headerOffsetMs = 0;
@@ -217,7 +244,9 @@ export function parseLrcToMsLines(lrc: string): ServerLyricLine[] {
     const text = row.replace(tagRegex, "").trim();
     if (times.length > 0 && text.length > 0) {
       for (const t of times) {
-        out.push({ t, l: text });
+        if (!isNonVocalLyricLine(text, t)) {
+          out.push({ t, l: text });
+        }
       }
     }
   }
@@ -258,22 +287,39 @@ export function alignLinesToAudioServer(
   rawLines: ServerLyricLine[],
   audioDurationSec: number,
   lrcDurationSec: number,
-  variant: VariantType
-): { lines: ServerLyricLine[]; tempoScale: number } {
-  if (rawLines.length === 0 || audioDurationSec <= 15 || lrcDurationSec <= 15) {
-    return { lines: rawLines, tempoScale: 1 };
+  variant: VariantType,
+  videoId?: string
+): { lines: ServerLyricLine[]; tempoScale: number; introOffsetMs: number } {
+  if (rawLines.length === 0) {
+    return { lines: rawLines, tempoScale: 1, introOffsetMs: 0 };
   }
-  const ratio = audioDurationSec / lrcDurationSec;
-  const shouldScaleSpeedUp = variant === "speedup" && ratio >= 0.64 && ratio <= 0.95;
-  const shouldScaleSlowDown = variant === "slowdown" && ratio >= 1.05 && ratio <= 1.52;
 
-  if (shouldScaleSpeedUp || shouldScaleSlowDown) {
-    return {
-      lines: rawLines.map((item) => ({ t: Math.max(0, Math.round(item.t * ratio)), l: item.l })),
-      tempoScale: Math.round(ratio * 100) / 100,
-    };
+  const introOffsetMs = getKnownVideoIntroOffsetMs(videoId, lrcDurationSec);
+  let working = rawLines;
+  let tempoScale = 1;
+
+  if (introOffsetMs > 0) {
+    working = rawLines.map((item) => ({
+      t: Math.max(0, item.t + introOffsetMs),
+      l: item.l,
+    }));
+    return { lines: working, tempoScale: 1, introOffsetMs };
   }
-  return { lines: rawLines, tempoScale: 1 };
+
+  if (audioDurationSec > 15 && lrcDurationSec > 15) {
+    const ratio = audioDurationSec / lrcDurationSec;
+    const shouldScaleSpeedUp = variant === "speedup" && ratio >= 0.64 && ratio <= 0.95;
+    const shouldScaleSlowDown = variant === "slowdown" && ratio >= 1.05 && ratio <= 1.52;
+    if (shouldScaleSpeedUp || shouldScaleSlowDown) {
+      working = rawLines.map((item) => ({
+        t: Math.max(0, Math.round(item.t * ratio)),
+        l: item.l,
+      }));
+      tempoScale = Math.round(ratio * 100) / 100;
+    }
+  }
+
+  return { lines: working, tempoScale, introOffsetMs: 0 };
 }
 
 function scoreCandidate(

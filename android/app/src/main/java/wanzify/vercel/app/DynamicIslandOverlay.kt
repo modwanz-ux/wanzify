@@ -59,7 +59,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
     companion object {
         private const val PREFS_NAME = "wanzify_dynamic_island_v5"
-        private const val LYRICS_CACHE_PREFS = "wanzify_synced_lyrics_cache_v3"
+        private const val LYRICS_CACHE_PREFS = "wanzify_synced_lyrics_cache_v4"
         private const val MAX_CACHED_TRACKS = 50
 
         private const val KEY_ENABLED = "enabled"
@@ -680,6 +680,9 @@ class DynamicIslandOverlay(private val context: Context) {
                 canvas.translate(0f, incomingOffsetY)
                 canvas.drawText(currentText, 0f, baseY, textPaint)
                 canvas.restore()
+                if (currentTextWidth > w) {
+                    canvas.drawRect(w - fadeEdgeW, 0f, w, h, rightFadePaint)
+                }
                 return
             }
 
@@ -1098,6 +1101,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var lyricsStatus: String = "idle" // "idle" | "loading" | "ready" | "unavailable"
     private var lyricSyncOffsetMs: Long = 0L
     private var lastActiveLyricIndex: Int = -2
+    private var lastRenderedDisplayKey: String = ""
     private var lastLyricsPayloadHash: Int = 0
     private var currentLyricLine = ""
     private var isShowingIntroTitle = false
@@ -1254,6 +1258,19 @@ class DynamicIslandOverlay(private val context: Context) {
         return parseLyricEntriesJson(raw)
     }
 
+    private fun isNonVocalPlaceholder(text: String, timeMs: Long): Boolean {
+        val s = text.trim()
+        if (s.isEmpty()) return true
+        if (Regex("^[♪♫♬♩🎵🎶•·.\\-_*~\\s()\\[\\]]+$").matches(s)) return true
+        if (Regex("^[\\(\\[\\s]*(?:intro|outro|instrumental|interlude|music|musik|beat|solo|fade\\s*out)[\\)\\]\\s]*$", RegexOption.IGNORE_CASE).matches(s)) {
+            return true
+        }
+        if (timeMs < 15_000L && Regex("^(?:lyrics?\\s*by|composed\\s*by|written\\s*by|prod(?:uced)?\\s*by)", RegexOption.IGNORE_CASE).containsMatchIn(s)) {
+            return true
+        }
+        return false
+    }
+
     private fun parseLyricEntriesJson(rawJson: String): List<LyricEntry> {
         if (rawJson.isBlank()) return emptyList()
         return try {
@@ -1263,7 +1280,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val timeMs = obj.optLong("t", obj.optLong("timeMs", -1L))
                 val text = obj.optString("l", obj.optString("text", "")).trim()
-                if (timeMs >= 0L && text.isNotEmpty()) {
+                if (timeMs >= 0L && !isNonVocalPlaceholder(text, timeMs)) {
                     list.add(LyricEntry(timeMs, text))
                 }
             }
@@ -1319,6 +1336,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     lyricEntries = parsed
                     lyricsStatus = "ready"
                     lastActiveLyricIndex = -2
+            lastRenderedDisplayKey = ""
                     if (normalizedKey.isNotEmpty()) {
                         saveLyricsToCache(normalizedKey, payloadJson)
                     }
@@ -1354,6 +1372,7 @@ class DynamicIslandOverlay(private val context: Context) {
             if (lyricSyncOffsetMs == safeOffset) return@post
             lyricSyncOffsetMs = safeOffset
             lastActiveLyricIndex = -2
+            lastRenderedDisplayKey = ""
             pillKaraokeLyric?.resetProgressFloor()
             pillRightKaraokeLyric?.resetProgressFloor()
             expKaraokeLyric?.resetProgressFloor()
@@ -1414,19 +1433,26 @@ class DynamicIslandOverlay(private val context: Context) {
         return start + minOf(remaining, estimatedVocalMs).coerceAtLeast(1500L)
     }
 
-    private fun scheduleNextLyricSwitch(effectivePosMs: Long, currentIdx: Int) {
+    private fun scheduleWakeupAtSongMs(effectivePosMs: Long, targetSongMs: Long?) {
         mainHandler.removeCallbacks(exactLyricSwitchRunnable)
+        if (targetSongMs == null) return
         if (!isAttached || !isPlaying || isBuffering || !isScreenInteractive || lyricEntries.isEmpty()) return
         if (!isExpanded && getTextMode() != "lyrics") return
 
-        val nextIdx = if (currentIdx < 0) 0 else currentIdx + 1
-        if (nextIdx >= lyricEntries.size) return
-
-        val nextTimeMs = lyricEntries[nextIdx].timeMs
-        val diffSongMs = nextTimeMs - effectivePosMs
+        val diffSongMs = targetSongMs - effectivePosMs
         val rate = currentPlaybackRate.coerceIn(0.25f, 3.0f)
         val delayRealMs = (diffSongMs / rate).toLong().coerceIn(16L, 60_000L)
         mainHandler.postDelayed(exactLyricSwitchRunnable, delayRealMs)
+    }
+
+    private fun scheduleNextLyricSwitch(effectivePosMs: Long, currentIdx: Int) {
+        if (lyricEntries.isEmpty()) {
+            mainHandler.removeCallbacks(exactLyricSwitchRunnable)
+            return
+        }
+        val nextIdx = if (currentIdx < 0) 0 else currentIdx + 1
+        val nextVocalMs = if (nextIdx < lyricEntries.size) lyricEntries[nextIdx].timeMs else null
+        scheduleWakeupAtSongMs(effectivePosMs, nextVocalMs)
     }
 
     private fun syncLyricForPosition(rawPosMs: Long, animate: Boolean, forceSeek: Boolean = false) {
@@ -1459,31 +1485,64 @@ class DynamicIslandOverlay(private val context: Context) {
         } else {
             rawIdx
         }
-        scheduleNextLyricSwitch(effectivePos, idx)
 
-        if (idx == lastActiveLyricIndex && currentLyricLine.isNotEmpty()) {
-            pushPlaybackPosToKaraokeViews(effectivePos, forceSeek)
-            return
-        }
-        lastActiveLyricIndex = idx
+        var showTitleNow = false
+        var nextWakeSongMs: Long? = null
+        var nextText = currentTitle
+        var nextStartMs = 0L
+        var nextEndMs = 3500L
 
-        val nextText: String
         if (idx >= 0 && idx < lyricEntries.size) {
             val entry = lyricEntries[idx]
             val nextStart = if (idx + 1 < lyricEntries.size) lyricEntries[idx + 1].timeMs else null
-            nextText = entry.text
-            isShowingIntroTitle = false
-            currentLineStartMs = entry.timeMs
-            currentLineEndMs = computeAdaptiveLineEndMs(entry, nextStart)
+            val vocalEndMs = computeAdaptiveLineEndMs(entry, nextStart)
+            val breakStartMs = vocalEndMs + 1800L
+            val hasLongInstrumentalBreak =
+                (nextStart != null && nextStart - breakStartMs >= 5000L) ||
+                (nextStart == null && currentDurationMs > breakStartMs + 4500L)
+
+            if (hasLongInstrumentalBreak && effectivePos >= breakStartMs) {
+                // Jeda instrumental panjang / outro -> kembali tampilkan judul lagu bersih ala Auvalys
+                showTitleNow = true
+                nextText = currentTitle
+                nextStartMs = breakStartMs
+                nextEndMs = (nextStart ?: currentDurationMs).coerceAtLeast(breakStartMs + 1500L)
+                nextWakeSongMs = nextStart
+            } else {
+                showTitleNow = false
+                nextText = entry.text
+                nextStartMs = entry.timeMs
+                nextEndMs = vocalEndMs
+                nextWakeSongMs = if (hasLongInstrumentalBreak && breakStartMs > effectivePos) {
+                    breakStartMs
+                } else {
+                    nextStart
+                }
+            }
         } else {
-            // Selama intro sebelum vokal masuk, tampilkan judul lagu bersih seperti Auvalys
+            // Masih intro (sebelum baris vokal pertama) -> tampilkan JUDUL lagu dulu ala Auvalys
+            showTitleNow = true
             nextText = currentTitle
-            isShowingIntroTitle = true
-            currentLineStartMs = 0L
-            currentLineEndMs = lyricEntries[0].timeMs.coerceAtLeast(1000L)
+            nextStartMs = 0L
+            nextEndMs = lyricEntries[0].timeMs.coerceAtLeast(1000L)
+            nextWakeSongMs = lyricEntries[0].timeMs
         }
 
+        scheduleWakeupAtSongMs(effectivePos, nextWakeSongMs)
+
+        val displayKey = "$idx|$showTitleNow|$nextText"
+        if (displayKey == lastRenderedDisplayKey && currentLyricLine.isNotEmpty()) {
+            pushPlaybackPosToKaraokeViews(effectivePos, forceSeek)
+            return
+        }
+
+        lastActiveLyricIndex = idx
+        lastRenderedDisplayKey = displayKey
+        isShowingIntroTitle = showTitleNow
         currentLyricLine = nextText
+        currentLineStartMs = nextStartMs
+        currentLineEndMs = nextEndMs
+
         applyLyricToAllViews(animate = animate)
         pushPlaybackPosToKaraokeViews(effectivePos, forceSeek)
     }
@@ -1813,6 +1872,7 @@ class DynamicIslandOverlay(private val context: Context) {
         if (trackChanged) {
             currentTrackKey = nextKey
             lastActiveLyricIndex = -2
+            lastRenderedDisplayKey = ""
             lastLyricsPayloadHash = 0
             lyricSyncOffsetMs = 0L
             currentLineStartMs = 0L
@@ -1963,6 +2023,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 if (!isAttached || !isScreenInteractive) return@post
                 if (isRealBackwardSeek) {
                     lastActiveLyricIndex = -2
+            lastRenderedDisplayKey = ""
                     pillKaraokeLyric?.resetProgressFloor()
                     pillRightKaraokeLyric?.resetProgressFloor()
                     expKaraokeLyric?.resetProgressFloor()
@@ -2790,6 +2851,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     currentPositionMs = target
                     positionAnchorElapsedMs = SystemClock.elapsedRealtime()
                     lastActiveLyricIndex = -2
+            lastRenderedDisplayKey = ""
                     expKaraokeLyric?.resetProgressFloor()
                     pillKaraokeLyric?.resetProgressFloor()
                     pillRightKaraokeLyric?.resetProgressFloor()

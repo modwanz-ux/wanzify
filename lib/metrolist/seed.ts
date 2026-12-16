@@ -77,7 +77,7 @@ export const SEED_TRACKS: Track[] = [
     artist: 'The Weeknd feat. Daft Punk',
     artists: [{ artistId: 'UC0WP5P-ufpRfjbNrmOWwLBQ', name: 'The Weeknd' }],
     album: { albumId: 'MPREb_SB', name: 'Starboy' },
-    duration: 230,
+    duration: 274,
     thumbnail: 'https://i.ytimg.com/vi/34Na4j8AVgA/hqdefault.jpg',
     type: 'SONG',
   },

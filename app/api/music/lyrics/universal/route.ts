@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { fetchUniversalLyrics } from "../../../../../lib/lyrics/serverLyricsFetcher";
+import { fetchUniversalLyrics, getKnownVideoIntroOffsetMs } from "../../../../../lib/lyrics/serverLyricsFetcher";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,6 +12,7 @@ export async function GET(request: Request) {
     const q = (searchParams.get("q") || "").trim();
     const mode = (searchParams.get("mode") || "auto").toLowerCase();
     const duration = Number(searchParams.get("duration") || 0) || 0;
+    const videoId = (searchParams.get("videoId") || "").trim();
 
     if (!title && !q) {
       return NextResponse.json(
@@ -21,7 +22,8 @@ export async function GET(request: Request) {
     }
 
     const result = await fetchUniversalLyrics({ title, artist, duration, mode, q });
-    return NextResponse.json(result);
+    const introOffsetMs = getKnownVideoIntroOffsetMs(videoId, result.best?.duration || 0);
+    return NextResponse.json({ ...result, introOffsetMs });
   } catch {
     return NextResponse.json(
       { found: false, status: "unavailable", best: null, candidates: [] },

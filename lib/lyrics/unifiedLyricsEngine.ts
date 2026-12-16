@@ -31,7 +31,7 @@ export interface ManualLyricRecord {
   updatedAt: number;
 }
 
-const CACHE_KEY = "wanzify_unified_lyrics_cache_v4";
+const CACHE_KEY = "wanzify_unified_lyrics_cache_v5";
 const MANUAL_KEY = "wanzify_manual_lyrics_v1";
 const OFFSET_KEY = "wanzify_lyric_offsets_v1";
 const MAX_CACHE = 80;
@@ -42,6 +42,19 @@ export function normalizeTrackKey(title: string, artist: string): string {
   const t = String(title || "").trim().toLowerCase().replace(/\s+/g, " ");
   const a = String(artist || "").trim().toLowerCase().replace(/\s+/g, " ");
   return `${t}|${a}`;
+}
+
+function isNonVocalLine(text: string, timeMs: number): boolean {
+  const s = text.trim();
+  if (!s) return true;
+  if (/^[♪♫♬♩🎵🎶•·.\-_*~\s()\[\]]+$/.test(s)) return true;
+  if (/^[\(\[\s]*(?:intro|outro|instrumental|interlude|music|musik|beat|solo|fade\s*out)[\)\]\s]*$/i.test(s)) {
+    return true;
+  }
+  if (timeMs < 15000 && /^(?:lyrics?\s*by|composed\s*by|written\s*by|prod(?:uced)?\s*by|作词|作曲|编曲)/i.test(s)) {
+    return true;
+  }
+  return false;
 }
 
 export function parseLrcString(lrc: string): UnifiedLyricLine[] {
@@ -78,7 +91,9 @@ export function parseLrcString(lrc: string): UnifiedLyricLine[] {
     const text = row.replace(tagRegex, "").trim();
     if (times.length > 0 && text.length > 0) {
       for (const t of times) {
-        out.push({ t, l: text });
+        if (!isNonVocalLine(text, t)) {
+          out.push({ t, l: text });
+        }
       }
     }
   }
@@ -128,9 +143,22 @@ export function alignLinesToAudio(
   rawLines: UnifiedLyricLine[],
   audioDurationSec: number,
   lrcDurationSec: number,
-  variant: string
+  variant: string,
+  introOffsetMs = 0
 ): { lines: UnifiedLyricLine[]; tempoScale: number } {
-  if (rawLines.length === 0 || audioDurationSec <= 15 || lrcDurationSec <= 15) {
+  if (rawLines.length === 0) {
+    return { lines: rawLines, tempoScale: 1 };
+  }
+  if (introOffsetMs > 0) {
+    return {
+      lines: rawLines.map((item) => ({
+        t: Math.max(0, item.t + introOffsetMs),
+        l: item.l,
+      })),
+      tempoScale: 1,
+    };
+  }
+  if (audioDurationSec <= 15 || lrcDurationSec <= 15) {
     return { lines: rawLines, tempoScale: 1 };
   }
 
@@ -690,7 +718,15 @@ class UnifiedLyricsHub {
     this.emit();
 
     try {
-      const url = `/api/music/lyrics/universal?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}${audioDur > 0 ? `&duration=${audioDur}` : ""}`;
+      let extractCurrentVideoId = "";
+      try {
+        const arts = navigator.mediaSession?.metadata?.artwork || [];
+        for (const art of arts) {
+          const m = String(art?.src || "").match(/\/vi\/([A-Za-z0-9_-]{11})\//);
+          if (m) { extractCurrentVideoId = m[1]; break; }
+        }
+      } catch {}
+      const url = `/api/music/lyrics/universal?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}${audioDur > 0 ? `&duration=${audioDur}` : ""}${extractCurrentVideoId ? `&videoId=${encodeURIComponent(extractCurrentVideoId)}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       if (token !== this.fetchToken) return;
       const data = res.ok ? await res.json() : null;
@@ -704,7 +740,7 @@ class UnifiedLyricsHub {
         const variant = String(data.variant || "original");
         const lrcDur = Number(best.duration) || 0;
         const aligned = isSynced
-          ? alignLinesToAudio(rawLines, audioDur, lrcDur, variant)
+          ? alignLinesToAudio(rawLines, audioDur, lrcDur, variant, Number(data?.introOffsetMs) || 0)
           : { lines: rawLines, tempoScale: 1 };
 
         if (aligned.lines.length > 0) {
