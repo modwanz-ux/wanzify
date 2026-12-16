@@ -802,6 +802,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
     // Layer Compact
     private var compactWrapper: FrameLayout? = null
+    private var compactRowView: LinearLayout? = null
     private var pillArtView: ImageView? = null
     private var pillIdleDot: View? = null
     private var pillLeftTextCol: LinearLayout? = null
@@ -1734,6 +1735,7 @@ class DynamicIslandOverlay(private val context: Context) {
             isScreenInteractive = powerManager.isInteractive
             registerScreenReceiver()
             updateAllViews()
+            if (!hasActiveTrack) playIdleBrandEntranceAnimation()
             islandShell?.apply {
                 setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 alpha = 0f
@@ -1775,6 +1777,7 @@ class DynamicIslandOverlay(private val context: Context) {
         attachedWindowManager = null
         usingAccessibilityLayer = false
         compactWrapper = null
+        compactRowView = null
         expandedContent = null
         pillArtView = null
         pillIdleDot = null
@@ -2108,6 +2111,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
+        compactRowView = compactRow
 
         val artDim = (initH - dp(14)).coerceIn(dp(18), dp(32))
         val pArt = ImageView(context).apply {
@@ -2120,11 +2124,11 @@ class DynamicIslandOverlay(private val context: Context) {
         pillArtView = pArt
 
         val pIdleDot = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
-                marginStart = dp(4)
-                marginEnd = dp(7)
+            layoutParams = LinearLayout.LayoutParams(dp(11), dp(11)).apply {
+                marginStart = 0
+                marginEnd = dp(9)
             }
-            background = roundedRect(Color.parseColor("#52525B"), 4, Color.TRANSPARENT, 0)
+            background = roundedRect(Color.parseColor("#52525B"), 6, Color.TRANSPARENT, 0)
             visibility = View.GONE
         }
         pillIdleDot = pIdleDot
@@ -2700,6 +2704,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     morphAnimator = null
                     if (!isExpanded) applyCompactShellRadii()
                     updateAllViews()
+                    if (!isExpanded && !hasActiveTrack) playIdleBrandEntranceAnimation()
                     restartTimersAndAnimations()
                 }
                 override fun onAnimationCancel(animation: Animator) {
@@ -2710,6 +2715,45 @@ class DynamicIslandOverlay(private val context: Context) {
         }
         morphAnimator = animator
         animator.start()
+    }
+
+    /** Animasi masuk halus (spring fade + slide up + scale) untuk titik & teks WANZIFY */
+    private fun playIdleBrandEntranceAnimation() {
+        if (!isAttached || hasActiveTrack || isExpanded) return
+        val dot = pillIdleDot
+        val titleTv = pillTitleView
+
+        if (dot != null && dot.visibility == View.VISIBLE) {
+            dot.animate().cancel()
+            dot.alpha = 0f
+            dot.scaleX = 0.35f
+            dot.scaleY = 0.35f
+            dot.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setStartDelay(60L)
+                .setDuration(280L)
+                .setInterpolator(IosSpringInterpolator())
+                .start()
+        }
+
+        if (titleTv != null && pillLeftTextCol?.visibility == View.VISIBLE) {
+            titleTv.animate().cancel()
+            titleTv.alpha = 0f
+            titleTv.translationY = dpF(9f)
+            titleTv.scaleX = 0.90f
+            titleTv.scaleY = 0.90f
+            titleTv.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setStartDelay(110L)
+                .setDuration(360L)
+                .setInterpolator(IosSpringInterpolator())
+                .start()
+        }
     }
 
     private fun updateAllViews() {
@@ -2751,8 +2795,26 @@ class DynamicIslandOverlay(private val context: Context) {
         val showEq = isShowEqualizer()
         val gapDp = getEffectiveLyricGapDp()
 
+        compactRowView?.let { row ->
+            if (active) {
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.setPadding(dp(7), dp(3), dp(10), dp(6))
+            } else {
+                row.gravity = Gravity.CENTER
+                row.setPadding(dp(14), 0, dp(14), 0)
+            }
+        }
+
         pillArtView?.visibility = if (active && showCover) View.VISIBLE else View.GONE
         pillIdleDot?.visibility = if (!active && showCover) View.VISIBLE else View.GONE
+        if (!active && showCover) {
+            val dotDim = (dp(getPillHeightDp()) * 0.31f).toInt().coerceIn(dp(9), dp(14))
+            pillIdleDot?.layoutParams = LinearLayout.LayoutParams(dotDim, dotDim).apply {
+                marginStart = 0
+                marginEnd = dp(9)
+            }
+            pillIdleDot?.background = roundedRect(Color.parseColor("#52525B"), (dotDim / 2) + 1, Color.TRANSPARENT, 0)
+        }
 
         pillWaveform?.setShape(getEqualizerShape())
         pillWaveform?.visibility = if (active && showEq) View.VISIBLE else View.GONE
@@ -2778,7 +2840,34 @@ class DynamicIslandOverlay(private val context: Context) {
             pillRightKaraokeLyric?.stop()
 
             pillLeftTextCol?.visibility = View.VISIBLE
-            pillTitleView?.text = if (active) currentTitle else "WANZIFY"
+            if (active) {
+                pillLeftTextCol?.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                pillTitleView?.apply {
+                    animate().cancel()
+                    alpha = 1f
+                    translationY = 0f
+                    scaleX = 1f
+                    scaleY = 1f
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    letterSpacing = 0f
+                    setTextColor(Color.WHITE)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    text = currentTitle
+                }
+            } else {
+                val idleSp = (13.2f + (getPillHeightDp() - 36f) * 0.14f).coerceIn(11.5f, 15.5f)
+                pillLeftTextCol?.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                pillTitleView?.apply {
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, idleSp)
+                    letterSpacing = 0.05f
+                    setTextColor(Color.parseColor("#E4E4E7"))
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    text = "WANZIFY"
+                }
+            }
 
             val showSubArtist = active &&
                 currentArtist.isNotBlank() &&
