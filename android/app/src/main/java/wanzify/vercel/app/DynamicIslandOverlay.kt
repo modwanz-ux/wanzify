@@ -12,11 +12,14 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -58,35 +61,38 @@ class DynamicIslandOverlay(private val context: Context) {
         private const val MAX_CACHED_TRACKS = 40
 
         private const val KEY_ENABLED = "enabled"
-        private const val KEY_MODE = "mode"
+        private const val KEY_MODE = "mode" // "always" | "background"
         private const val KEY_OFFSET_Y = "offset_y_dp"
         private const val KEY_OFFSET_X = "offset_x_dp"
 
         private const val KEY_SHOW_COVER = "show_cover"
-        private const val KEY_TEXT_MODE = "text_mode"
+        private const val KEY_TEXT_MODE = "text_mode" // "none" | "title" | "lyrics"
         private const val KEY_SHOW_EQ = "show_equalizer"
-        private const val KEY_EQ_SHAPE = "eq_shape"
+        private const val KEY_EQ_SHAPE = "eq_shape" // "bars" | "wave" | "dots"
         private const val KEY_PILL_WIDTH = "pill_width_dp"
         private const val KEY_PILL_HEIGHT = "pill_height_dp"
         private const val KEY_CORNER_RADIUS = "corner_radius_dp"
         private const val KEY_MERGE_TOP = "merge_top"
-        private const val KEY_LYRIC_GAP_MODE = "lyric_gap_mode"
+        private const val KEY_LYRIC_GAP_MODE = "lyric_gap_mode" // "off" | "auto" | "manual"
         private const val KEY_LYRIC_GAP_WIDTH = "lyric_gap_width_dp"
 
         private val DEFAULT_ACCENT = Color.parseColor("#FF5E8A")
         private val PURE_BLACK = Color.parseColor("#000000")
         private val RIM_STROKE = Color.parseColor("#18FFFFFF")
-        private val MUTED_LYRIC_COLOR = Color.parseColor("#9CA3AF")
+        private val MUTED_LYRIC_COLOR = Color.parseColor("#8E8E93")
+        private val KARAOKE_DIM_COLOR = Color.parseColor("#6EFFFFFF")
 
         private const val DEFAULT_PILL_WIDTH_DP = 180
         private const val DEFAULT_PILL_HEIGHT_DP = 36
         private const val IDLE_WIDTH_DP = 126
 
         private const val DOUBLE_TAP_WINDOW_MS = 230L
-        private const val WAVEFORM_FRAME_INTERVAL_NS = 41_000_000L
+        private const val WAVEFORM_FRAME_INTERVAL_NS = 41_000_000L // ~24fps
+        private const val KARAOKE_FRAME_INTERVAL_NS = 33_000_000L  // ~30fps
         private const val COMPACT_PROGRESS_INTERVAL_MS = 250L
     }
 
+    /** Kurva pegas halus khas iOS */
     private class IosSpringInterpolator(
         private val damping: Float = 9.4f,
         private val frequency: Float = 9.2f
@@ -98,6 +104,281 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
+    /**
+     * Tampilan Lirik Karaoke Real-Time (Zero-Allocation per Frame):
+     * - Progressive sweep kiri-ke-kanan (abu-abu redup -> putih terang)
+     * - Auto-scroll horizontal mengikuti posisi kata + edge fade lembut
+     * - Transisi geser naik + crossfade halus saat berpindah baris
+     */
+    private inner class KaraokeLyricView(ctx: Context) : View(ctx) {
+        private val featherPx = dpF(14f)
+        private val fadeEdgeW = dpF(14f)
+        private val slideTravelPx = dpF(8f)
+
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP,
+                11.5f,
+                ctx.resources.displayMetrics
+            )
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        }
+
+        private val outgoingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = textPaint.textSize
+            typeface = textPaint.typeface
+        }
+
+        private val sweepGradient = LinearGradient(
+            -featherPx, 0f, featherPx, 0f,
+            Color.WHITE, KARAOKE_DIM_COLOR,
+            Shader.TileMode.CLAMP
+        )
+        private val shaderMatrix = Matrix()
+
+        private val leftFadePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rightFadePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var lastFadeW = -1
+
+        private var currentText = ""
+        private var currentTextWidth = 0f
+        private var outgoingText = ""
+        private var outgoingScroll = 0f
+        private var isStatusText = false
+
+        private var lineStartMs = 0L
+        private var lineEndMs = 3500L
+        private var anchorPosMs = 0L
+        private var anchorElapsedMs = SystemClock.elapsedRealtime()
+        private var playing = false
+
+        private var sliceStart = 0f
+        private var sliceEnd = 1f
+
+        private var currentScroll = 0f
+        private var transitionProgress = 1f
+        private var transitionStartMs = 0L
+        private val transitionDurationMs = 230L
+
+        private var running = false
+        private var lastFrameNs = 0L
+
+        private val frameCallback = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (!running || !isAttachedToWindow || visibility != VISIBLE) {
+                    running = false
+                    return
+                }
+                if (lastFrameNs != 0L && (frameTimeNanos - lastFrameNs) < KARAOKE_FRAME_INTERVAL_NS) {
+                    Choreographer.getInstance().postFrameCallback(this)
+                    return
+                }
+                lastFrameNs = frameTimeNanos
+
+                val nowMs = SystemClock.elapsedRealtime()
+                if (transitionProgress < 1f) {
+                    transitionProgress = ((nowMs - transitionStartMs).toFloat() / transitionDurationMs.toFloat())
+                        .coerceIn(0f, 1f)
+                    if (transitionProgress >= 1f) {
+                        outgoingText = ""
+                    }
+                }
+
+                invalidate()
+
+                val needMoreFrames = (playing && !isStatusText && currentText.isNotEmpty()) || transitionProgress < 1f
+                if (needMoreFrames) {
+                    Choreographer.getInstance().postFrameCallback(this)
+                } else {
+                    running = false
+                }
+            }
+        }
+
+        fun setTextSizeSp(sp: Float) {
+            val pxSize = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP,
+                sp,
+                resources.displayMetrics
+            )
+            if (abs(textPaint.textSize - pxSize) > 0.5f) {
+                textPaint.textSize = pxSize
+                outgoingPaint.textSize = pxSize
+                currentTextWidth = if (currentText.isNotEmpty()) textPaint.measureText(currentText) else 0f
+                invalidate()
+            }
+        }
+
+        fun setProgressSlice(start: Float, end: Float) {
+            sliceStart = start.coerceIn(0f, 0.99f)
+            sliceEnd = end.coerceIn(sliceStart + 0.01f, 1f)
+            invalidate()
+        }
+
+        fun setLine(
+            text: String,
+            startMs: Long,
+            endMs: Long,
+            status: Boolean,
+            animate: Boolean
+        ) {
+            val changed = (text != currentText)
+            lineStartMs = startMs
+            lineEndMs = endMs.coerceAtLeast(startMs + 600L)
+            isStatusText = status
+
+            if (changed) {
+                if (animate && currentText.isNotEmpty() && text.isNotEmpty()) {
+                    outgoingText = currentText
+                    outgoingScroll = currentScroll
+                    transitionProgress = 0f
+                    transitionStartMs = SystemClock.elapsedRealtime()
+                } else {
+                    outgoingText = ""
+                    transitionProgress = 1f
+                }
+                currentText = text
+                currentTextWidth = if (text.isNotEmpty()) textPaint.measureText(text) else 0f
+                currentScroll = 0f
+            }
+
+            if (isAttachedToWindow && visibility == VISIBLE && ((playing && !isStatusText) || transitionProgress < 1f)) {
+                startLoop()
+            } else {
+                invalidate()
+            }
+        }
+
+        fun syncPlayback(livePosMs: Long, isNowPlaying: Boolean) {
+            anchorPosMs = livePosMs.coerceAtLeast(0L)
+            anchorElapsedMs = SystemClock.elapsedRealtime()
+            playing = isNowPlaying
+            if (isAttachedToWindow && visibility == VISIBLE && ((playing && !isStatusText && currentText.isNotEmpty()) || transitionProgress < 1f)) {
+                startLoop()
+            } else {
+                invalidate()
+            }
+        }
+
+        fun stop() {
+            running = false
+            lastFrameNs = 0L
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+        }
+
+        private fun startLoop() {
+            if (running) return
+            running = true
+            lastFrameNs = 0L
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (visibility == VISIBLE && ((playing && !isStatusText && currentText.isNotEmpty()) || transitionProgress < 1f)) {
+                startLoop()
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            stop()
+            super.onDetachedFromWindow()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            if (lastFadeW != width) {
+                lastFadeW = width
+                leftFadePaint.shader = LinearGradient(
+                    0f, 0f, fadeEdgeW, 0f,
+                    PURE_BLACK, Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP
+                )
+                rightFadePaint.shader = LinearGradient(
+                    w - fadeEdgeW, 0f, w, 0f,
+                    Color.TRANSPARENT, PURE_BLACK,
+                    Shader.TileMode.CLAMP
+                )
+            }
+
+            val fm = textPaint.fontMetrics
+            val baseY = h * 0.5f - (fm.ascent + fm.descent) * 0.5f
+
+            val t = transitionProgress.coerceIn(0f, 1f)
+            val inv = 1f - t
+            val ease = 1f - inv * inv * inv
+
+            // 1. Gambar baris lama yang meluncur naik & memudar
+            if (outgoingText.isNotEmpty() && t < 1f) {
+                outgoingPaint.shader = null
+                outgoingPaint.color = Color.WHITE
+                outgoingPaint.alpha = ((1f - ease) * 210f).toInt().coerceIn(0, 255)
+                canvas.save()
+                canvas.translate(-outgoingScroll, -slideTravelPx * ease)
+                canvas.drawText(outgoingText, 0f, baseY, outgoingPaint)
+                canvas.restore()
+            }
+
+            if (currentText.isEmpty()) return
+
+            // 2. Hitung progres karaoke & posisi auto-scroll horizontal
+            val liveMs = if (playing) {
+                anchorPosMs + (SystemClock.elapsedRealtime() - anchorElapsedMs).coerceAtLeast(0L)
+            } else {
+                anchorPosMs
+            }
+
+            val span = (lineEndMs - lineStartMs).coerceAtLeast(600L).toFloat()
+            val rawProgress = ((liveMs - lineStartMs).toFloat() / span).coerceIn(0f, 1f)
+            val sliceSpan = (sliceEnd - sliceStart).coerceAtLeast(0.01f)
+            val progress = ((rawProgress - sliceStart) / sliceSpan).coerceIn(0f, 1f)
+
+            val maxScroll = (currentTextWidth - w).coerceAtLeast(0f)
+            val highlightX = -featherPx + (currentTextWidth + featherPx * 2f) * progress
+
+            if (maxScroll > 1f && !isStatusText) {
+                val targetScroll = (highlightX - w * 0.45f).coerceIn(0f, maxScroll)
+                currentScroll += (targetScroll - currentScroll) * 0.16f
+            } else {
+                currentScroll = 0f
+            }
+
+            // 3. Gambar baris aktif dengan shader karaoke kiri-ke-kanan
+            val incomingAlpha = (ease * 255f).toInt().coerceIn(0, 255)
+            val incomingOffsetY = slideTravelPx * (1f - ease)
+
+            if (isStatusText) {
+                textPaint.shader = null
+                textPaint.color = MUTED_LYRIC_COLOR
+                textPaint.alpha = incomingAlpha
+            } else {
+                shaderMatrix.setTranslate(highlightX, 0f)
+                sweepGradient.setLocalMatrix(shaderMatrix)
+                textPaint.shader = sweepGradient
+                textPaint.alpha = incomingAlpha
+            }
+
+            canvas.save()
+            canvas.translate(-currentScroll, incomingOffsetY)
+            canvas.drawText(currentText, 0f, baseY, textPaint)
+            canvas.restore()
+
+            // 4. Edge fade lembut di sisi kiri/kanan saat teks menggulir
+            if (currentScroll > 1f) {
+                canvas.drawRect(0f, 0f, fadeEdgeW, h, leftFadePaint)
+            }
+            if (maxScroll > 1f && currentScroll < maxScroll - 1f) {
+                canvas.drawRect(w - fadeEdgeW, 0f, w, h, rightFadePaint)
+            }
+        }
+    }
+
+    /** Equalizer Multi-Bentuk (Batang | Gelombang | Titik) 24fps hemat CPU */
     class AudioWaveformView(ctx: Context) : View(ctx) {
         private val density = ctx.resources.displayMetrics.density
         private val barCount = 5
@@ -268,6 +549,7 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
+    /** Progress Bar compact tipis 4fps hemat CPU */
     private inner class CompactProgressBarView(ctx: Context) : View(ctx) {
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -324,6 +606,7 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
+    /** Progress Bar interaktif gaya iOS untuk tampilan Expanded */
     private inner class IosProgressBarView(ctx: Context) : View(ctx) {
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -435,15 +718,17 @@ class DynamicIslandOverlay(private val context: Context) {
     private var lastAppliedX = Int.MIN_VALUE
     private var lastAppliedY = Int.MIN_VALUE
 
+    // State media & Dynamic Lyrics Karaoke Engine
     private var currentTitle = "WANZIFY"
     private var currentArtist = "Siap memutar musik"
     private var currentTrackKey = ""
     private var lyricEntries: List<LyricEntry> = emptyList()
-    private var lyricsStatus: String = "idle"
+    private var lyricsStatus: String = "idle" // "idle" | "loading" | "ready" | "unavailable"
     private var lyricSyncOffsetMs: Long = 0L
     private var lastActiveLyricIndex: Int = -2
     private var currentLyricLine = ""
-    private var lastRenderedCompactText = ""
+    private var currentLineStartMs = 0L
+    private var currentLineEndMs = 3500L
 
     private var currentArtwork: Bitmap? = null
     private var currentAccentColor = DEFAULT_ACCENT
@@ -455,21 +740,25 @@ class DynamicIslandOverlay(private val context: Context) {
     private var lastFormattedPosSec = -1L
     private var lastFormattedDurSec = -1L
 
+    // Layer Compact
     private var compactWrapper: FrameLayout? = null
     private var pillArtView: ImageView? = null
     private var pillIdleDot: View? = null
     private var pillLeftTextCol: LinearLayout? = null
     private var pillTitleView: TextView? = null
     private var pillArtistView: TextView? = null
+    private var pillKaraokeLyric: KaraokeLyricView? = null
     private var pillCameraGapSpacer: View? = null
-    private var pillRightTextView: TextView? = null
+    private var pillRightKaraokeLyric: KaraokeLyricView? = null
     private var pillWaveform: AudioWaveformView? = null
     private var compactProgressBar: CompactProgressBarView? = null
 
+    // Layer Expanded (dengan Karaoke Lyric di bawah nama artis seperti video referensi 2)
     private var expandedContent: LinearLayout? = null
     private var expArtView: ImageView? = null
     private var expTitleView: TextView? = null
     private var expArtistView: TextView? = null
+    private var expKaraokeLyric: KaraokeLyricView? = null
     private var expWaveform: AudioWaveformView? = null
     private var expLikeBtn: ImageView? = null
     private var expPlayPauseBtn: ImageView? = null
@@ -497,6 +786,7 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
+    /** Ticker progres & sinkronisasi lirik real-time berbasis posisi pemutaran lagu */
     private val progressTicker = object : Runnable {
         override fun run() {
             if (!isAttached || !isPlaying || !isScreenInteractive || !hasActiveTrack) return
@@ -512,6 +802,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 if (isExpanded) {
                     expProgressBar?.progressRatio = ratio
                     updateTimeLabelsIfChanged(livePos, currentDurationMs)
+                    syncLyricForPosition(livePos, animate = true)
                 } else {
                     compactProgressBar?.setProgressRatio(ratio)
                     if (getTextMode() == "lyrics") {
@@ -520,8 +811,8 @@ class DynamicIslandOverlay(private val context: Context) {
                 }
             }
 
-            val nextDelay = if (isExpanded) 1000L else COMPACT_PROGRESS_INTERVAL_MS
-            mainHandler.postDelayed(this, nextDelay)
+            // 250ms menjaga pergantian baris lirik selalu presisi di mode compact maupun expanded
+            mainHandler.postDelayed(this, COMPACT_PROGRESS_INTERVAL_MS)
         }
     }
 
@@ -542,10 +833,12 @@ class DynamicIslandOverlay(private val context: Context) {
         compactProgressBar?.setProgressRatio(ratio)
         expProgressBar?.progressRatio = ratio
         updateTimeLabelsIfChanged(livePos, currentDurationMs)
-        if (getTextMode() == "lyrics") {
-            syncLyricForPosition(livePos, animate = false)
-        }
+        syncLyricForPosition(livePos, animate = false)
     }
+
+    // =========================================================================
+    // CACHE & SINKRONISASI LIRIK LRC
+    // =========================================================================
 
     private fun normalizeTrackKey(title: String, artist: String): String {
         val t = title.trim().lowercase(Locale.US).replace(Regex("\\s+"), " ")
@@ -569,6 +862,7 @@ class DynamicIslandOverlay(private val context: Context) {
             }
             editor.putString(trackKey, rawJson).apply()
         } catch (_: Exception) {
+            // ignore
         }
     }
 
@@ -598,26 +892,33 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
+    /** Kompatibilitas overload setFetchingLyrics */
     fun setFetchingLyrics(fetching: Boolean = true) {
         mainHandler.post {
             if (fetching) {
                 if (lyricEntries.isEmpty()) {
                     lyricsStatus = "loading"
                     currentLyricLine = "Memuat lirik..."
-                    if (isAttached && !isExpanded && getTextMode() == "lyrics") {
-                        updateCompactContentAndLayout()
-                    }
+                    applyLyricToAllViews(animate = false)
                 }
             } else if (lyricEntries.isEmpty() && lyricsStatus == "loading") {
                 lyricsStatus = "unavailable"
                 currentLyricLine = "Lyrics unavailable"
-                if (isAttached && !isExpanded && getTextMode() == "lyrics") {
-                    updateCompactContentAndLayout()
-                }
+                applyLyricToAllViews(animate = true)
             }
         }
     }
 
+    fun setFetchingLyrics(trackKey: String?, fetching: Boolean = true) {
+        setSyncedLyrics(trackKey ?: "", "[]", if (fetching) "loading" else "unavailable")
+    }
+
+    fun setFetchingLyrics(title: String?, artist: String?) {
+        val key = normalizeTrackKey(title ?: currentTitle, artist ?: currentArtist)
+        setSyncedLyrics(key, "[]", "loading")
+    }
+
+    /** Menerima payload lirik LRC dari pemutar web / API lirik */
     fun setSyncedLyrics(trackKey: String, payloadJson: String, status: String) {
         mainHandler.post {
             val normalizedKey = trackKey.trim().lowercase(Locale.US)
@@ -639,19 +940,19 @@ class DynamicIslandOverlay(private val context: Context) {
                     lyricEntries = emptyList()
                     lyricsStatus = "unavailable"
                     currentLyricLine = "Lyrics unavailable"
-                    updateCompactContentAndLayout(animateText = true)
+                    applyLyricToAllViews(animate = true)
                 }
             } else if (status == "unavailable") {
                 if (lyricEntries.isEmpty()) {
                     lyricsStatus = "unavailable"
                     currentLyricLine = "Lyrics unavailable"
-                    updateCompactContentAndLayout(animateText = true)
+                    applyLyricToAllViews(animate = true)
                 }
             } else if (status == "loading") {
                 if (lyricEntries.isEmpty()) {
                     lyricsStatus = "loading"
                     currentLyricLine = "Memuat lirik..."
-                    updateCompactContentAndLayout(animateText = false)
+                    applyLyricToAllViews(animate = false)
                 }
             }
         }
@@ -661,12 +962,11 @@ class DynamicIslandOverlay(private val context: Context) {
         mainHandler.post {
             lyricSyncOffsetMs = offsetMs.coerceIn(-120_000L, 120_000L)
             lastActiveLyricIndex = -2
-            if (getTextMode() == "lyrics") {
-                syncLyricForPosition(computeLivePositionMs(), animate = false)
-            }
+            syncLyricForPosition(computeLivePositionMs(), animate = false)
         }
     }
 
+    /** Fallback kompatibilitas jika DOM mengirim baris lirik aktif langsung */
     fun updateLyricLine(line: String) {
         val cleaned = line.trim()
         if (cleaned.isEmpty() || cleaned == currentLyricLine) return
@@ -674,9 +974,10 @@ class DynamicIslandOverlay(private val context: Context) {
             if (lyricEntries.isEmpty()) {
                 lyricsStatus = "ready"
                 currentLyricLine = cleaned
-                if (isAttached && !isExpanded && getTextMode() == "lyrics") {
-                    updateCompactContentAndLayout(animateText = true)
-                }
+                val nowPos = computeLivePositionMs()
+                currentLineStartMs = nowPos
+                currentLineEndMs = nowPos + 3500L
+                applyLyricToAllViews(animate = true)
             }
         }
     }
@@ -702,39 +1003,83 @@ class DynamicIslandOverlay(private val context: Context) {
     private fun syncLyricForPosition(rawPosMs: Long, animate: Boolean) {
         if (!hasActiveTrack) return
 
+        val effectivePos = (rawPosMs + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
+
         if (lyricEntries.isEmpty()) {
             val fallbackText = when (lyricsStatus) {
                 "unavailable" -> "Lyrics unavailable"
                 "loading" -> "Memuat lirik..."
                 else -> currentLyricLine.ifBlank { "Memuat lirik..." }
             }
-            if (fallbackText != currentLyricLine) {
-                currentLyricLine = fallbackText
-                if (isAttached && !isExpanded && getTextMode() == "lyrics") {
-                    updateCompactContentAndLayout(animateText = animate)
-                }
+            val changed = fallbackText != currentLyricLine
+            currentLyricLine = fallbackText
+            if (changed) {
+                applyLyricToAllViews(animate = animate)
+            } else {
+                pushPlaybackPosToKaraokeViews(effectivePos)
             }
             return
         }
 
-        val effectivePos = (rawPosMs + lyricSyncOffsetMs + 160L).coerceAtLeast(0L)
         val idx = findActiveLyricIndex(lyricEntries, effectivePos)
-        if (idx == lastActiveLyricIndex && currentLyricLine.isNotEmpty()) return
+        if (idx == lastActiveLyricIndex && currentLyricLine.isNotEmpty()) {
+            pushPlaybackPosToKaraokeViews(effectivePos)
+            return
+        }
         lastActiveLyricIndex = idx
 
-        val nextText = if (idx >= 0 && idx < lyricEntries.size) {
-            lyricEntries[idx].text
+        val nextText: String
+        if (idx >= 0 && idx < lyricEntries.size) {
+            nextText = lyricEntries[idx].text
+            currentLineStartMs = lyricEntries[idx].timeMs
+            val rawEnd = if (idx + 1 < lyricEntries.size) {
+                lyricEntries[idx + 1].timeMs
+            } else {
+                val songEnd = if (currentDurationMs > currentLineStartMs) currentDurationMs else currentLineStartMs + 4500L
+                minOf(songEnd, currentLineStartMs + 5500L)
+            }
+            // Batasi rentang sapuan agar tetap natural saat ada jeda instrumental panjang
+            currentLineEndMs = rawEnd.coerceIn(currentLineStartMs + 800L, currentLineStartMs + 9000L)
         } else {
-            if (lyricEntries[0].timeMs > 3500L) "♪ •••" else lyricEntries[0].text
+            nextText = if (lyricEntries[0].timeMs > 3200L) "♪ •••" else lyricEntries[0].text
+            currentLineStartMs = 0L
+            currentLineEndMs = lyricEntries[0].timeMs.coerceAtLeast(1500L)
         }
 
-        if (nextText != currentLyricLine) {
-            currentLyricLine = nextText
-            if (isAttached && !isExpanded && getTextMode() == "lyrics") {
-                updateCompactContentAndLayout(animateText = animate)
+        currentLyricLine = nextText
+        applyLyricToAllViews(animate = animate)
+        pushPlaybackPosToKaraokeViews(effectivePos)
+    }
+
+    private fun pushPlaybackPosToKaraokeViews(effectivePosMs: Long) {
+        val activePlay = isPlaying && isScreenInteractive
+        if (isExpanded) {
+            expKaraokeLyric?.syncPlayback(effectivePosMs, activePlay)
+            pillKaraokeLyric?.stop()
+            pillRightKaraokeLyric?.stop()
+        } else {
+            expKaraokeLyric?.stop()
+            if (getTextMode() == "lyrics") {
+                pillKaraokeLyric?.syncPlayback(effectivePosMs, activePlay)
+                if (pillRightKaraokeLyric?.visibility == View.VISIBLE) {
+                    pillRightKaraokeLyric?.syncPlayback(effectivePosMs, activePlay)
+                }
+            } else {
+                pillKaraokeLyric?.stop()
+                pillRightKaraokeLyric?.stop()
             }
         }
     }
+
+    private fun applyLyricToAllViews(animate: Boolean) {
+        if (!isAttached) return
+        updateCompactContentAndLayout(animateText = animate)
+        updateExpandedLyricView(animate = animate)
+    }
+
+    // =========================================================================
+    // GETTER & SETTER PENGATURAN KAPSUL
+    // =========================================================================
 
     fun isAboveStatusBarActive(): Boolean = MediaBridge.accessibilityService != null
 
@@ -777,6 +1122,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 syncLyricForPosition(computeLivePositionMs(), animate = false)
             }
             updateCompactContentAndLayout(animateText = false)
+            restartTimersAndAnimations()
             onSettingsChanged?.invoke()
         }
     }
@@ -897,6 +1243,10 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
+    fun setAutoCutoutTopDp(topDp: Int) {
+        setAutoCutoutMetrics(topDp, autoCutoutWidthDp)
+    }
+
     fun setAutoCutoutMetrics(topDp: Int, widthDp: Int) {
         autoCutoutTopDp = topDp.coerceIn(6, 48)
         if (widthDp > 0) {
@@ -992,7 +1342,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
                 )
-                val targetH = (expandedContent?.measuredHeight ?: dp(166)).coerceAtLeast(dp(166))
+                val targetH = (expandedContent?.measuredHeight ?: dp(176)).coerceAtLeast(dp(176))
                 shell.layoutParams = FrameLayout.LayoutParams(targetW, targetH).apply {
                     gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 }
@@ -1003,6 +1353,10 @@ class DynamicIslandOverlay(private val context: Context) {
             applyLayoutParams(force = true)
         }
     }
+
+    // =========================================================================
+    // PEMBARUAN DATA MEDIA
+    // =========================================================================
 
     fun updateTrack(title: String, artist: String) {
         val nextTitle = title.ifBlank { "WANZIFY" }
@@ -1020,7 +1374,8 @@ class DynamicIslandOverlay(private val context: Context) {
             currentTrackKey = nextKey
             lastActiveLyricIndex = -2
             lyricSyncOffsetMs = 0L
-            lastRenderedCompactText = ""
+            currentLineStartMs = 0L
+            currentLineEndMs = 3500L
 
             val cached = if (hasActiveTrack) loadLyricsFromCache(nextKey) else null
             if (!cached.isNullOrEmpty()) {
@@ -1035,10 +1390,11 @@ class DynamicIslandOverlay(private val context: Context) {
         }
 
         mainHandler.post {
-            if (hasActiveTrack && getTextMode() == "lyrics") {
+            if (hasActiveTrack) {
                 syncLyricForPosition(computeLivePositionMs(), animate = false)
             }
             updateCompactContentAndLayout(animateText = false)
+            updateExpandedLyricView(animate = false)
             if (trackChanged) {
                 crossfadeText(expTitleView, currentTitle)
                 crossfadeText(expArtistView, currentArtist)
@@ -1078,6 +1434,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
         mainHandler.post {
             updateCompactContentAndLayout(animateText = false)
+            updateExpandedLyricView(animate = false)
             if (changed) {
                 updatePlayStateViews()
                 if (isAttached && !isExpanded && !prefs.contains(KEY_PILL_WIDTH)) {
@@ -1143,6 +1500,9 @@ class DynamicIslandOverlay(private val context: Context) {
         mainHandler.removeCallbacks(progressTicker)
         pillWaveform?.stop()
         expWaveform?.stop()
+        pillKaraokeLyric?.stop()
+        pillRightKaraokeLyric?.stop()
+        expKaraokeLyric?.stop()
     }
 
     private fun restartTimersAndAnimations() {
@@ -1150,8 +1510,7 @@ class DynamicIslandOverlay(private val context: Context) {
         isScreenInteractive = powerManager.isInteractive
 
         if (!isAttached || !isScreenInteractive) {
-            pillWaveform?.stop()
-            expWaveform?.stop()
+            stopAllRunningAnimations()
             return
         }
 
@@ -1159,9 +1518,11 @@ class DynamicIslandOverlay(private val context: Context) {
         pillWaveform?.setPlaying(animateWave && !isExpanded && isShowEqualizer())
         expWaveform?.setPlaying(animateWave && isExpanded)
 
+        val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
+        pushPlaybackPosToKaraokeViews(effectivePos)
+
         if (isPlaying && hasActiveTrack) {
-            val delay = if (isExpanded) 1000L else COMPACT_PROGRESS_INTERVAL_MS
-            mainHandler.postDelayed(progressTicker, delay)
+            mainHandler.postDelayed(progressTicker, COMPACT_PROGRESS_INTERVAL_MS)
         } else {
             syncProgressFromAnchor()
         }
@@ -1222,6 +1583,7 @@ class DynamicIslandOverlay(private val context: Context) {
         try {
             rootFrame?.let { (attachedWindowManager ?: windowManager).removeView(it) }
         } catch (_: Exception) {
+            // ignore
         }
         rootFrame = null
         islandShell = null
@@ -1236,13 +1598,15 @@ class DynamicIslandOverlay(private val context: Context) {
         pillLeftTextCol = null
         pillTitleView = null
         pillArtistView = null
+        pillKaraokeLyric = null
         pillCameraGapSpacer = null
-        pillRightTextView = null
+        pillRightKaraokeLyric = null
         pillWaveform = null
         compactProgressBar = null
         expArtView = null
         expTitleView = null
         expArtistView = null
+        expKaraokeLyric = null
         expWaveform = null
         expLikeBtn = null
         expPlayPauseBtn = null
@@ -1251,7 +1615,6 @@ class DynamicIslandOverlay(private val context: Context) {
         expTotalText = null
         lastAppliedX = Int.MIN_VALUE
         lastAppliedY = Int.MIN_VALUE
-        lastRenderedCompactText = ""
         isAttached = false
     }
 
@@ -1283,6 +1646,7 @@ class DynamicIslandOverlay(private val context: Context) {
         try {
             context.unregisterReceiver(screenStateReceiver)
         } catch (_: Exception) {
+            // ignore
         }
         receiverRegistered = false
     }
@@ -1350,7 +1714,7 @@ class DynamicIslandOverlay(private val context: Context) {
         params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
         params.x = if (isExpanded) 0 else clampCompactX(dp(getOffsetXDp()))
         params.y = if (isExpanded) {
-            clampExpandedY(dp(getOffsetYDp()), dp(170))
+            clampExpandedY(dp(getOffsetYDp()), dp(180))
         } else {
             clampCompactY(dp(getOffsetYDp()))
         }
@@ -1370,7 +1734,7 @@ class DynamicIslandOverlay(private val context: Context) {
         val view = rootFrame ?: return
         val nextX = if (isExpanded) 0 else clampCompactX(dp(getOffsetXDp()))
         val nextY = if (isExpanded) {
-            val h = islandShell?.height?.takeIf { it > 0 } ?: dp(170)
+            val h = islandShell?.height?.takeIf { it > 0 } ?: dp(180)
             clampExpandedY(dp(getOffsetYDp()), h)
         } else {
             clampCompactY(dp(getOffsetYDp()))
@@ -1384,6 +1748,7 @@ class DynamicIslandOverlay(private val context: Context) {
         try {
             (attachedWindowManager ?: windowManager).updateViewLayout(view, params)
         } catch (_: Exception) {
+            // ignore
         }
     }
 
@@ -1510,6 +1875,9 @@ class DynamicIslandOverlay(private val context: Context) {
         }
         islandShell = shell
 
+        // ==================================================================
+        // LAYER 1: COMPACT PILL (Dengan Karaoke Lyric Sweep ala Referensi 1)
+        // ==================================================================
         val compactWrap = FrameLayout(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1576,23 +1944,25 @@ class DynamicIslandOverlay(private val context: Context) {
         pTextCol.addView(pTitle)
         pTextCol.addView(pArtist)
 
+        val pKaraoke = KaraokeLyricView(context).apply {
+            setTextSizeSp(11.2f)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(0, dp(22), 1f)
+        }
+        pillKaraokeLyric = pKaraoke
+
         val gapSpacer = View(context).apply {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(dp(30), dp(1))
         }
         pillCameraGapSpacer = gapSpacer
 
-        val pRightText = TextView(context).apply {
-            setTextColor(Color.parseColor("#E4E4E7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            includeFontPadding = false
+        val pRightKaraoke = KaraokeLyricView(context).apply {
+            setTextSizeSp(10.8f)
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(22), 1f)
         }
-        pillRightTextView = pRightText
+        pillRightKaraokeLyric = pRightKaraoke
 
         val pWave = AudioWaveformView(context).apply {
             setShape(getEqualizerShape())
@@ -1605,8 +1975,9 @@ class DynamicIslandOverlay(private val context: Context) {
         compactRow.addView(pArt)
         compactRow.addView(pIdleDot)
         compactRow.addView(pTextCol)
+        compactRow.addView(pKaraoke)
         compactRow.addView(gapSpacer)
-        compactRow.addView(pRightText)
+        compactRow.addView(pRightKaraoke)
         compactRow.addView(pWave)
 
         val cProgress = CompactProgressBarView(context).apply {
@@ -1667,6 +2038,7 @@ class DynamicIslandOverlay(private val context: Context) {
                             try {
                                 (attachedWindowManager ?: windowManager).updateViewLayout(rootView, params)
                             } catch (_: Exception) {
+                                // ignore
                             }
                         }
                     }
@@ -1724,6 +2096,9 @@ class DynamicIslandOverlay(private val context: Context) {
         }
         compactWrapper = compactWrap
 
+        // ==================================================================
+        // LAYER 2: EXPANDED CARD (Dengan Lirik Karaoke di Bawah Artis — Ref 2)
+        // ==================================================================
         val expanded = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(16), dp(18), dp(14))
@@ -1746,7 +2121,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
         val eArt = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply {
                 marginEnd = dp(12)
             }
             clipToRoundRect(13)
@@ -1763,39 +2138,67 @@ class DynamicIslandOverlay(private val context: Context) {
             setOnClickListener { setExpanded(false) }
         }
 
+        val titleWaveRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
         val eTitle = TextView(context).apply {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         expTitleView = eTitle
+
+        val eWave = AudioWaveformView(context).apply {
+            setShape(getEqualizerShape())
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(14)).apply {
+                marginStart = dp(8)
+            }
+            setOnClickListener { setExpanded(false) }
+        }
+        expWaveform = eWave
+
+        titleWaveRow.addView(eTitle)
+        titleWaveRow.addView(eWave)
 
         val eArtist = TextView(context).apply {
             setTextColor(Color.parseColor("#A1A1AA"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
             setPadding(0, dp(2), 0, 0)
         }
         expArtistView = eArtist
 
-        metaCol.addView(eTitle)
-        metaCol.addView(eArtist)
-
-        val eWave = AudioWaveformView(context).apply {
-            setShape(getEqualizerShape())
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(16)).apply {
-                marginStart = dp(10)
+        // Baris Lirik Karaoke Real-Time pada Kartu Expanded (sesuai Video Referensi 2)
+        val eKaraoke = KaraokeLyricView(context).apply {
+            setTextSizeSp(12.2f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(20)
+            ).apply {
+                topMargin = dp(4)
             }
             setOnClickListener { setExpanded(false) }
         }
-        expWaveform = eWave
+        expKaraokeLyric = eKaraoke
+
+        metaCol.addView(titleWaveRow)
+        metaCol.addView(eArtist)
+        metaCol.addView(eKaraoke)
 
         topRow.addView(eArt)
         topRow.addView(metaCol)
-        topRow.addView(eWave)
 
         val progressBar = IosProgressBarView(context).apply {
             setPadding(0, dp(6), 0, dp(6))
@@ -1803,7 +2206,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(22)
             ).apply {
-                topMargin = dp(12)
+                topMargin = dp(10)
             }
             onScrubStart = { isSeeking = true }
             onScrubChange = { ratio ->
@@ -1955,6 +2358,7 @@ class DynamicIslandOverlay(private val context: Context) {
         return root
     }
 
+    /** Animasi Morphing Halus Compact <-> Expanded */
     private fun setExpanded(expand: Boolean) {
         if (isExpanded == expand && morphAnimator == null) return
         val shell = islandShell ?: return
@@ -1983,13 +2387,14 @@ class DynamicIslandOverlay(private val context: Context) {
         val targetY: Int
 
         if (expand) {
+            updateExpandedLyricView(animate = false)
             targetW = expandedCardWidthPx()
             expanded.layoutParams = FrameLayout.LayoutParams(targetW, FrameLayout.LayoutParams.WRAP_CONTENT)
             expanded.measure(
                 View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             )
-            targetH = expanded.measuredHeight.coerceAtLeast(dp(166))
+            targetH = expanded.measuredHeight.coerceAtLeast(dp(176))
             targetR = dpF(32f)
             targetX = 0
             targetY = clampExpandedY(startY, targetH)
@@ -2062,6 +2467,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     try {
                         (attachedWindowManager ?: windowManager).updateViewLayout(root, params)
                     } catch (_: Exception) {
+                        // ignore
                     }
                 }
             }
@@ -2085,6 +2491,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
     private fun updateAllViews() {
         updateCompactContentAndLayout(animateText = false)
+        updateExpandedLyricView(animate = false)
         expTitleView?.text = currentTitle
         expArtistView?.text = currentArtist
         applyArtworkDirect(pillArtView, currentArtwork)
@@ -2094,6 +2501,28 @@ class DynamicIslandOverlay(private val context: Context) {
         syncProgressFromAnchor()
     }
 
+    /** Memperbarui baris lirik karaoke pada Kartu Expanded (Referensi 2) */
+    private fun updateExpandedLyricView(animate: Boolean) {
+        val view = expKaraokeLyric ?: return
+        if (!hasActiveTrack) {
+            view.visibility = View.GONE
+            view.stop()
+            return
+        }
+        view.visibility = View.VISIBLE
+        val displayLine = currentLyricLine.ifBlank {
+            if (lyricsStatus == "unavailable") "Lyrics unavailable" else "Memuat lirik..."
+        }
+        val isStatus = displayLine == "Lyrics unavailable" || displayLine == "Memuat lirik..." || displayLine == "♪ •••"
+        view.setProgressSlice(0f, 1f)
+        view.setLine(displayLine, currentLineStartMs, currentLineEndMs, isStatus, animate)
+        if (isExpanded) {
+            val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
+            view.syncPlayback(effectivePos, isPlaying && isScreenInteractive)
+        }
+    }
+
+    /** Memperbarui isi & tata letak kapsul compact (Referensi 1) */
     private fun updateCompactContentAndLayout(animateText: Boolean = false) {
         val active = hasActiveTrack
         val showCover = isShowCover()
@@ -2110,62 +2539,28 @@ class DynamicIslandOverlay(private val context: Context) {
 
         if (textMode == "none") {
             pillLeftTextCol?.visibility = View.GONE
+            pillKaraokeLyric?.visibility = View.GONE
+            pillKaraokeLyric?.stop()
             pillCameraGapSpacer?.visibility = View.GONE
-            pillRightTextView?.visibility = View.GONE
-            lastRenderedCompactText = ""
+            pillRightKaraokeLyric?.visibility = View.GONE
+            pillRightKaraokeLyric?.stop()
             return
         }
 
         val isLyricsMode = active && textMode == "lyrics"
-        val displayPrimary = when {
-            !active -> "WANZIFY"
-            isLyricsMode -> currentLyricLine.ifBlank {
-                if (lyricsStatus == "unavailable") "Lyrics unavailable" else "Memuat lirik..."
-            }
-            else -> currentTitle
-        }
 
-        val isStatusText = isLyricsMode &&
-            (displayPrimary == "Lyrics unavailable" || displayPrimary == "Memuat lirik...")
-
-        val canSplitAroundCamera = isLyricsMode && !isStatusText && gapDp > 0 && displayPrimary != "♪ •••"
-        val allowTwoLines = isLyricsMode && !isStatusText && getPillHeightDp() >= 34
-
-        pillTitleView?.maxLines = if (allowTwoLines) 2 else 1
-        pillTitleView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (allowTwoLines) 9.8f else 10.5f)
-        pillTitleView?.setTextColor(if (isStatusText) MUTED_LYRIC_COLOR else Color.WHITE)
-        pillTitleView?.typeface = Typeface.create(
-            "sans-serif-medium",
-            if (isStatusText) Typeface.NORMAL else Typeface.BOLD
-        )
-
-        val textChanged = displayPrimary != lastRenderedCompactText
-        lastRenderedCompactText = displayPrimary
-
-        if (canSplitAroundCamera) {
-            val (leftPart, rightPart) = splitTextAroundCamera(displayPrimary)
-            pillLeftTextCol?.visibility = View.VISIBLE
-            pillArtistView?.visibility = View.GONE
-
-            pillCameraGapSpacer?.visibility = View.VISIBLE
-            pillCameraGapSpacer?.layoutParams = LinearLayout.LayoutParams(dp(gapDp), dp(1))
-
-            if (rightPart.isNotEmpty()) {
-                pillRightTextView?.visibility = View.VISIBLE
-                applyTextWithOptionalTransition(pillTitleView, leftPart, animateText && textChanged)
-                applyTextWithOptionalTransition(pillRightTextView, rightPart, animateText && textChanged)
-            } else {
-                pillRightTextView?.visibility = View.GONE
-                applyTextWithOptionalTransition(pillTitleView, leftPart, animateText && textChanged)
-            }
-        } else {
+        if (!isLyricsMode) {
+            // Mode Judul atau Idle
+            pillKaraokeLyric?.visibility = View.GONE
+            pillKaraokeLyric?.stop()
             pillCameraGapSpacer?.visibility = View.GONE
-            pillRightTextView?.visibility = View.GONE
+            pillRightKaraokeLyric?.visibility = View.GONE
+            pillRightKaraokeLyric?.stop()
+
             pillLeftTextCol?.visibility = View.VISIBLE
-            applyTextWithOptionalTransition(pillTitleView, displayPrimary, animateText && textChanged)
+            pillTitleView?.text = if (active) currentTitle else "WANZIFY"
 
             val showSubArtist = active &&
-                textMode == "title" &&
                 currentArtist.isNotBlank() &&
                 currentArtist != "WANZIFY" &&
                 getPillHeightDp() >= 34
@@ -2176,33 +2571,54 @@ class DynamicIslandOverlay(private val context: Context) {
             } else {
                 pillArtistView?.visibility = View.GONE
             }
-        }
-    }
-
-    private fun applyTextWithOptionalTransition(tv: TextView?, text: String, animate: Boolean) {
-        tv ?: return
-        if (!animate) {
-            tv.animate().cancel()
-            tv.alpha = 1f
-            tv.translationY = 0f
-            if (tv.text?.toString() != text) tv.text = text
             return
         }
-        tv.animate().cancel()
-        tv.animate()
-            .alpha(0.2f)
-            .translationY(-dpF(3f))
-            .setDuration(85L)
-            .withEndAction {
-                tv.text = text
-                tv.translationY = dpF(3f)
-                tv.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .setDuration(135L)
-                    .start()
+
+        // Mode Lirik Karaoke (Referensi 1)
+        pillLeftTextCol?.visibility = View.GONE
+
+        val displayLine = currentLyricLine.ifBlank {
+            if (lyricsStatus == "unavailable") "Lyrics unavailable" else "Memuat lirik..."
+        }
+        val isStatus = displayLine == "Lyrics unavailable" || displayLine == "Memuat lirik..." || displayLine == "♪ •••"
+        val canSplitAroundCamera = !isStatus && gapDp > 0
+
+        val textSizeSp = if (getPillHeightDp() >= 40) 12f else 11.2f
+        val effectivePos = (computeLivePositionMs() + lyricSyncOffsetMs + 140L).coerceAtLeast(0L)
+        val activePlay = isPlaying && isScreenInteractive && !isExpanded
+
+        if (canSplitAroundCamera) {
+            val (leftPart, rightPart) = splitTextAroundCamera(displayLine)
+            pillKaraokeLyric?.visibility = View.VISIBLE
+            pillKaraokeLyric?.setTextSizeSp(textSizeSp)
+            pillKaraokeLyric?.setProgressSlice(0f, if (rightPart.isNotEmpty()) 0.5f else 1f)
+            pillKaraokeLyric?.setLine(leftPart, currentLineStartMs, currentLineEndMs, false, animateText)
+            pillKaraokeLyric?.syncPlayback(effectivePos, activePlay)
+
+            pillCameraGapSpacer?.visibility = View.VISIBLE
+            pillCameraGapSpacer?.layoutParams = LinearLayout.LayoutParams(dp(gapDp), dp(1))
+
+            if (rightPart.isNotEmpty()) {
+                pillRightKaraokeLyric?.visibility = View.VISIBLE
+                pillRightKaraokeLyric?.setTextSizeSp(textSizeSp)
+                pillRightKaraokeLyric?.setProgressSlice(0.5f, 1f)
+                pillRightKaraokeLyric?.setLine(rightPart, currentLineStartMs, currentLineEndMs, false, animateText)
+                pillRightKaraokeLyric?.syncPlayback(effectivePos, activePlay)
+            } else {
+                pillRightKaraokeLyric?.visibility = View.GONE
+                pillRightKaraokeLyric?.stop()
             }
-            .start()
+        } else {
+            pillCameraGapSpacer?.visibility = View.GONE
+            pillRightKaraokeLyric?.visibility = View.GONE
+            pillRightKaraokeLyric?.stop()
+
+            pillKaraokeLyric?.visibility = View.VISIBLE
+            pillKaraokeLyric?.setTextSizeSp(textSizeSp)
+            pillKaraokeLyric?.setProgressSlice(0f, 1f)
+            pillKaraokeLyric?.setLine(displayLine, currentLineStartMs, currentLineEndMs, isStatus, animateText)
+            pillKaraokeLyric?.syncPlayback(effectivePos, activePlay)
+        }
     }
 
     private fun splitTextAroundCamera(text: String): Pair<String, String> {
@@ -2344,6 +2760,7 @@ class DynamicIslandOverlay(private val context: Context) {
             }
             context.startActivity(intent)
         } catch (_: Exception) {
+            // ignore
         }
     }
 
