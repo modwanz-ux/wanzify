@@ -48,7 +48,7 @@ export const SEED_TRACKS: Track[] = [
     artists: [{ artistId: 'UC_M83', name: 'M83' }],
     album: { albumId: 'MPREb_M83', name: "Hurry Up, We're Dreaming" },
     duration: 243,
-    thumbnail: 'https://i.ytimg.com/vi/dX3k_QDnzHE/hqdefault.jpg',
+    thumbnail: 'https://i.ytimg.com/vi/kJQP7kiw5Fk/hqdefault.jpg',
     type: 'SONG',
   },
   {

@@ -522,6 +522,16 @@ class MainActivity : AppCompatActivity() {
                         }
                         if (window.__wanzifyEnsureLyricsForTrack) { window.__wanzifyEnsureLyricsForTrack(meta.title, meta.artist); }
                         var mTitle = String(meta.title || 'WANZIFY');
+                        try {
+                            var activeTrackId = (window.__wanzifyActiveTrack && window.__wanzifyActiveTrack.canonicalId) ? String(window.__wanzifyActiveTrack.canonicalId) : '';
+                            if (!activeTrackId && art) {
+                                var vidMatch = String(art).match(/\/vi\/([A-Za-z0-9_-]{11})\//);
+                                if (vidMatch) activeTrackId = 'yt:' + vidMatch[1];
+                            }
+                            if (activeTrackId && window.WanzifyNative && window.WanzifyNative.setActiveTrackId) {
+                                window.WanzifyNative.setActiveTrackId(activeTrackId);
+                            }
+                        } catch (e) {}
                         var mArtist = String(meta.artist || 'WANZIFY');
                         window.WanzifyNative.updateMetadata(
                             mTitle,
@@ -1153,6 +1163,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setPlaybackRate(rate: Double) {
             MediaBridge.service?.getDynamicIsland()?.setPlaybackRate(rate.toFloat())
+        }
+
+        @JavascriptInterface
+        fun setActiveTrackId(trackId: String?) {
+            MediaBridge.service?.getDynamicIsland()?.setActiveTrackId(trackId ?: "")
         }
 
         @JavascriptInterface

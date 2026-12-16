@@ -78,7 +78,7 @@ function WanzifyLyricsProviderInner() {
   useEffect(() => {
     if (!drawerOpen) return;
     setSearchQuery(`${state.title} ${state.artist !== "WANZIFY" ? state.artist : ""}`.trim());
-    const manualRaw = unifiedLyricsHub.getManualLyricsRaw(state.trackKey);
+    const manualRaw = unifiedLyricsHub.getManualLyricsRaw((state.trackId || state.trackKey));
     if (manualRaw) {
       setEditorText(manualRaw);
     } else if (state.lines.length > 0) {
@@ -90,7 +90,7 @@ function WanzifyLyricsProviderInner() {
     } else {
       setEditorText("");
     }
-  }, [drawerOpen, state.trackKey]);
+  }, [drawerOpen, (state.trackId || state.trackKey)]);
 
   const runManualSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -246,7 +246,7 @@ function WanzifyLyricsProviderInner() {
                 {state.status === "unavailable" && (
                   <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
                     <div className="rounded-2xl border border-white/10 bg-white/5 px-6 py-5">
-                      <p className="text-base font-semibold text-white">Lyrics Not Available</p>
+                      <p className="text-base font-semibold text-white">Lyrics belum tersedia</p>
                       <p className="mt-1 text-xs text-zinc-400">
                         Lirik otomatis belum ditemukan untuk versi lagu ini. Kamu bisa mencari judul aslinya atau menambahkan lirik sendiri.
                       </p>

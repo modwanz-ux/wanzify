@@ -1,3 +1,4 @@
+import { publishActiveTrack, sanitizeStoredTracksInLocalStorage, verifyAndNormalizeTrack } from "../lib/music/trackIdentity";
 'use client';
 
 import React, {
@@ -211,14 +212,12 @@ export function useMusic(): MusicContextValue {
   return ctx;
 }
 
+sanitizeStoredTracksInLocalStorage();
 const STARBOY_BAD_ID = "UceaB4D0jpo";
 const STARBOY_FIXED_ID = "34Na4j8AVgA";
 
-function fixTrackId<T extends { videoId?: string; title?: string }>(t: T): T {
-  if (t && t.videoId === STARBOY_BAD_ID && typeof t.title === "string" && /starboy/i.test(t.title)) {
-    return { ...t, videoId: STARBOY_FIXED_ID };
-  }
-  return t;
+function fixTrackId<T extends { videoId?: string; title?: string; thumbnail?: string }>(t: T): T {
+  return verifyAndNormalizeTrack(t);
 }
 
 // Perbaiki cache localStorage secara sinkron SEBELUM state MusicProvider dimuat
@@ -654,7 +653,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     if (!currentTrack) return;
 
     let cancelled = false;
-    lastLoadedVideoIdRef.current = fixTrackId(currentTrack).videoId;
+    const __verifiedCurrent = verifyAndNormalizeTrack(currentTrack);
+    publishActiveTrack(__verifiedCurrent);
+    lastLoadedVideoIdRef.current = __verifiedCurrent.videoId;
 
     if (ytReadyRef.current && ytPlayerRef.current) {
       try {

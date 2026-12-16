@@ -59,7 +59,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
     companion object {
         private const val PREFS_NAME = "wanzify_dynamic_island_v5"
-        private const val LYRICS_CACHE_PREFS = "wanzify_synced_lyrics_cache_v4"
+        private const val LYRICS_CACHE_PREFS = "wanzify_synced_lyrics_cache_v5"
         private const val MAX_CACHED_TRACKS = 50
 
         private const val KEY_ENABLED = "enabled"
@@ -1097,6 +1097,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var currentTitle = "WANZIFY"
     private var currentArtist = "Siap memutar musik"
     private var currentTrackKey = ""
+    private var currentTrackId = ""
     private var lyricEntries: List<LyricEntry> = emptyList()
     private var lyricsStatus: String = "idle" // "idle" | "loading" | "ready" | "unavailable"
     private var lyricSyncOffsetMs: Long = 0L
@@ -1303,7 +1304,7 @@ class DynamicIslandOverlay(private val context: Context) {
             } else if (lyricEntries.isEmpty() && lyricsStatus == "loading") {
                 lyricsStatus = "unavailable"
                 isShowingIntroTitle = false
-                currentLyricLine = "Lyrics Not Available"
+                currentLyricLine = "Lyrics belum tersedia"
                 applyLyricToAllViews(animate = true)
             }
         }
@@ -1318,10 +1319,55 @@ class DynamicIslandOverlay(private val context: Context) {
         setSyncedLyrics(key, "[]", "loading")
     }
 
+    /** Kunci identitas lagu unik (yt:<videoId> / upload:<id>) sebelum metadata & artwork masuk */
+    fun setActiveTrackId(trackId: String) {
+        val cleanId = trackId.trim().lowercase(Locale.US)
+        if (cleanId.isEmpty() || cleanId == currentTrackId) return
+        currentTrackId = cleanId
+        lastActiveLyricIndex = -2
+        lastRenderedDisplayKey = ""
+        lastLyricsPayloadHash = 0
+        lyricSyncOffsetMs = 0L
+        currentPositionMs = 0L
+        isBuffering = false
+        positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+        mainHandler.removeCallbacks(exactLyricSwitchRunnable)
+
+        // Hapus cover lagu lama seketika agar tidak pernah tertinggal saat pindah lagu
+        currentArtwork = null
+        val cached = loadLyricsFromCache(cleanId)
+        if (!cached.isNullOrEmpty()) {
+            lyricEntries = cached
+            lyricsStatus = "ready"
+            isShowingIntroTitle = false
+            currentLyricLine = ""
+        } else {
+            lyricEntries = emptyList()
+            lyricsStatus = "loading"
+            isShowingIntroTitle = true
+            currentLyricLine = currentTitle
+        }
+
+        mainHandler.post {
+            applyArtworkDirect(pillArtView, null)
+            applyArtworkDirect(expArtView, null)
+            pillKaraokeLyric?.resetProgressFloor()
+            pillRightKaraokeLyric?.resetProgressFloor()
+            expKaraokeLyric?.resetProgressFloor()
+            if (hasActiveTrack) {
+                syncLyricForPosition(computeLivePositionMs(), animate = false, forceSeek = true)
+            }
+            updateCompactContentAndLayout(animateText = false)
+            updateExpandedLyricView(animate = false)
+        }
+    }
+
     fun setSyncedLyrics(trackKey: String, payloadJson: String, status: String) {
         mainHandler.post {
             val normalizedKey = trackKey.trim().lowercase(Locale.US)
-            if (normalizedKey.isNotEmpty() && currentTrackKey.isNotEmpty() && normalizedKey != currentTrackKey) {
+            val matchesCurrentId = currentTrackId.isNotEmpty() && normalizedKey == currentTrackId
+            val matchesCurrentKey = currentTrackKey.isNotEmpty() && normalizedKey == currentTrackKey
+            if (normalizedKey.isNotEmpty() && (currentTrackId.isNotEmpty() || currentTrackKey.isNotEmpty()) && !matchesCurrentId && !matchesCurrentKey) {
                 return@post
             }
 
@@ -1345,14 +1391,14 @@ class DynamicIslandOverlay(private val context: Context) {
                     lyricEntries = emptyList()
                     lyricsStatus = "unavailable"
                     isShowingIntroTitle = false
-                    currentLyricLine = "Lyrics Not Available"
+                    currentLyricLine = "Lyrics belum tersedia"
                     applyLyricToAllViews(animate = true)
                 }
             } else if (status == "unavailable") {
                 if (lyricEntries.isEmpty() && lyricsStatus != "ready") {
                     lyricsStatus = "unavailable"
                     isShowingIntroTitle = false
-                    currentLyricLine = "Lyrics Not Available"
+                    currentLyricLine = "Lyrics belum tersedia"
                     applyLyricToAllViews(animate = true)
                 }
             } else if (status == "loading") {
@@ -1463,7 +1509,7 @@ class DynamicIslandOverlay(private val context: Context) {
         if (lyricEntries.isEmpty()) {
             mainHandler.removeCallbacks(exactLyricSwitchRunnable)
             val fallbackText = when (lyricsStatus) {
-                "unavailable" -> "Lyrics Not Available"
+                "unavailable" -> "Lyrics belum tersedia"
                 "loading" -> currentTitle
                 else -> currentLyricLine.ifBlank { currentTitle }
             }
@@ -1871,6 +1917,8 @@ class DynamicIslandOverlay(private val context: Context) {
 
         if (trackChanged) {
             currentTrackKey = nextKey
+            // Reset cover lama agar tidak tampil di lagu baru
+            currentArtwork = null
             lastActiveLyricIndex = -2
             lastRenderedDisplayKey = ""
             lastLyricsPayloadHash = 0
@@ -1882,7 +1930,8 @@ class DynamicIslandOverlay(private val context: Context) {
             positionAnchorElapsedMs = SystemClock.elapsedRealtime()
             mainHandler.removeCallbacks(exactLyricSwitchRunnable)
 
-            val cached = if (hasActiveTrack) loadLyricsFromCache(nextKey) else null
+            val cacheLookupKey = if (currentTrackId.isNotEmpty()) currentTrackId else nextKey
+            val cached = if (hasActiveTrack) loadLyricsFromCache(cacheLookupKey) else null
             if (!cached.isNullOrEmpty()) {
                 lyricEntries = cached
                 lyricsStatus = "ready"
@@ -1903,6 +1952,8 @@ class DynamicIslandOverlay(private val context: Context) {
             updateCompactContentAndLayout(animateText = false)
             updateExpandedLyricView(animate = false)
             if (trackChanged) {
+                applyArtworkDirect(pillArtView, null)
+                applyArtworkDirect(expArtView, null)
                 pillKaraokeLyric?.resetProgressFloor()
                 pillRightKaraokeLyric?.resetProgressFloor()
                 expKaraokeLyric?.resetProgressFloor()
@@ -3195,9 +3246,9 @@ class DynamicIslandOverlay(private val context: Context) {
         }
         view.visibility = View.VISIBLE
         val displayLine = currentLyricLine.ifBlank {
-            if (lyricsStatus == "unavailable") "Lyrics Not Available" else currentTitle
+            if (lyricsStatus == "unavailable") "Lyrics belum tersedia" else currentTitle
         }
-        val isStatus = displayLine == "Lyrics Not Available" || displayLine == "Memuat lirik..."
+        val isStatus = displayLine == "Lyrics belum tersedia" || displayLine == "Memuat lirik..."
         val solidBright = isShowingIntroTitle && !isStatus
         view.setProgressSlice(0f, 1f)
         view.setLine(displayLine, currentLineStartMs, currentLineEndMs, isStatus, animate, solidBright)
@@ -3305,9 +3356,9 @@ class DynamicIslandOverlay(private val context: Context) {
         pillLeftTextCol?.visibility = View.GONE
 
         val displayLine = currentLyricLine.ifBlank {
-            if (lyricsStatus == "unavailable") "Lyrics Not Available" else currentTitle
+            if (lyricsStatus == "unavailable") "Lyrics belum tersedia" else currentTitle
         }
-        val isStatus = displayLine == "Lyrics Not Available" || displayLine == "Memuat lirik..."
+        val isStatus = displayLine == "Lyrics belum tersedia" || displayLine == "Memuat lirik..."
         val solidBright = isShowingIntroTitle && !isStatus
         val canSplitAroundCamera = !isStatus && !solidBright && gapDp > 0
 

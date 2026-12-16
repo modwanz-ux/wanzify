@@ -9,6 +9,7 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const title = (searchParams.get("title") || "").trim();
     const artist = (searchParams.get("artist") || "").trim();
+    const uploader = (searchParams.get("uploader") || "").trim();
     const q = (searchParams.get("q") || "").trim();
     const mode = (searchParams.get("mode") || "auto").toLowerCase();
     const duration = Number(searchParams.get("duration") || 0) || 0;
@@ -21,7 +22,7 @@ export async function GET(request: Request) {
       );
     }
 
-    const result = await fetchUniversalLyrics({ title, artist, duration, mode, q });
+    const result = await fetchUniversalLyrics({ title, artist, uploader, duration, mode, q });
     const introOffsetMs = getKnownVideoIntroOffsetMs(videoId, result.best?.duration || 0);
     return NextResponse.json({ ...result, introOffsetMs });
   } catch {

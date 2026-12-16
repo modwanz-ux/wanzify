@@ -1,19 +1,32 @@
+import {
+  extractYouTubeVideoIdFromUrl,
+  isValidYouTubeId,
+  verifyTrackViaServer,
+  type CanonicalTrackInfo,
+} from "../music/trackIdentity";
+
 export interface UnifiedLyricLine {
   t: number; // timeMs
   l: string; // text
 }
 
 export interface UnifiedLyricsState {
+  trackId: string;
   trackKey: string;
+  videoId: string;
   title: string;
   artist: string;
+  uploader: string;
+  artwork: string;
   variant: string;
   source: string;
   isSynced: boolean;
   isManual: boolean;
+  verified: boolean;
   tempoScale: number;
   offsetMs: number;
   status: "idle" | "loading" | "ready" | "unavailable";
+  statusMessage: string;
   lines: UnifiedLyricLine[];
   activeIndex: number;
   activeLine: string;
@@ -22,6 +35,7 @@ export interface UnifiedLyricsState {
 }
 
 export interface ManualLyricRecord {
+  trackId: string;
   title: string;
   artist: string;
   rawText: string;
@@ -31,9 +45,9 @@ export interface ManualLyricRecord {
   updatedAt: number;
 }
 
-const CACHE_KEY = "wanzify_unified_lyrics_cache_v5";
-const MANUAL_KEY = "wanzify_manual_lyrics_v1";
-const OFFSET_KEY = "wanzify_lyric_offsets_v1";
+const CACHE_KEY = "wanzify_unified_lyrics_cache_v6";
+const MANUAL_KEY = "wanzify_manual_lyrics_v2";
+const OFFSET_KEY = "wanzify_lyric_offsets_v2";
 const MAX_CACHE = 80;
 
 type Listener = (state: UnifiedLyricsState) => void;
@@ -108,11 +122,6 @@ export function parseLrcString(lrc: string): UnifiedLyricLine[] {
   return deduped;
 }
 
-/**
- * Fallback sinkronisasi untuk lirik polos (tanpa timestamp LRC):
- * Mendistribusikan waktu baris secara proporsional berdasarkan panjang vokal
- * terhadap durasi aktual audio agar tetap mengikuti posisi pemutaran & seek.
- */
 export function buildPlainFallbackLines(plain: string, audioDurationSec: number): UnifiedLyricLine[] {
   const rawLines = String(plain || "")
     .split(/\r?\n/)
@@ -135,10 +144,6 @@ export function buildPlainFallbackLines(plain: string, audioDurationSec: number)
   });
 }
 
-/**
- * Menghitung skala tempo & alignment untuk lagu Speed Up, Slow Down, Nightcore,
- * DJ Remix, atau video YouTube dengan intro tambahan.
- */
 export function alignLinesToAudio(
   rawLines: UnifiedLyricLine[],
   audioDurationSec: number,
@@ -146,15 +151,10 @@ export function alignLinesToAudio(
   variant: string,
   introOffsetMs = 0
 ): { lines: UnifiedLyricLine[]; tempoScale: number } {
-  if (rawLines.length === 0) {
-    return { lines: rawLines, tempoScale: 1 };
-  }
+  if (rawLines.length === 0) return { lines: rawLines, tempoScale: 1 };
   if (introOffsetMs > 0) {
     return {
-      lines: rawLines.map((item) => ({
-        t: Math.max(0, item.t + introOffsetMs),
-        l: item.l,
-      })),
+      lines: rawLines.map((item) => ({ t: Math.max(0, item.t + introOffsetMs), l: item.l })),
       tempoScale: 1,
     };
   }
@@ -163,17 +163,14 @@ export function alignLinesToAudio(
   }
 
   const ratio = audioDurationSec / lrcDurationSec;
-  const shouldScaleSpeedUp = variant === "speedup" && ratio >= 0.64 && ratio <= 0.95;
-  const shouldScaleSlowDown = variant === "slowdown" && ratio >= 1.05 && ratio <= 1.52;
-
-  if (shouldScaleSpeedUp || shouldScaleSlowDown) {
-    const scaled = rawLines.map((item) => ({
-      t: Math.max(0, Math.round(item.t * ratio)),
-      l: item.l,
-    }));
-    return { lines: scaled, tempoScale: Math.round(ratio * 100) / 100 };
+  const isFast = variant === "speedup" || variant === "nightcore";
+  const isSlow = variant === "slowdown" || variant === "slow_remix";
+  if ((isFast && ratio >= 0.62 && ratio <= 0.95) || (isSlow && ratio >= 1.05 && ratio <= 1.55)) {
+    return {
+      lines: rawLines.map((item) => ({ t: Math.max(0, Math.round(item.t * ratio)), l: item.l })),
+      tempoScale: Math.round(ratio * 100) / 100,
+    };
   }
-
   return { lines: rawLines, tempoScale: 1 };
 }
 
@@ -222,16 +219,22 @@ function safeWriteJson(key: string, val: unknown) {
 
 class UnifiedLyricsHub {
   private state: UnifiedLyricsState = {
+    trackId: "",
     trackKey: "",
+    videoId: "",
     title: "",
     artist: "",
+    uploader: "",
+    artwork: "",
     variant: "original",
     source: "",
     isSynced: false,
     isManual: false,
+    verified: false,
     tempoScale: 1,
     offsetMs: 0,
     status: "idle",
+    statusMessage: "",
     lines: [],
     activeIndex: -1,
     activeLine: "",
@@ -256,12 +259,21 @@ class UnifiedLyricsHub {
     if (this.started || typeof window === "undefined") return;
     this.started = true;
 
-    // Bersihkan offset lama yang korup (misalnya bug 88s di localStorage lama)
-    this.sanitizeLegacyOffsets();
     this.hookMediaSessionPosition();
-
-    // Pasang global reference agar Android WebView & komponen lain berbagi 1 sumber kebenaran
     (window as unknown as Record<string, unknown>).__wanzifyLyricsHub = this;
+
+    // Dengarkan satu sumber kebenaran dari MusicProvider
+    window.addEventListener("wanzify:active-track", (ev: Event) => {
+      const custom = ev as CustomEvent<CanonicalTrackInfo | null>;
+      if (custom.detail) {
+        void this.loadCanonicalTrack(custom.detail, false);
+      }
+    });
+
+    const initial = (window as unknown as Record<string, unknown>).__wanzifyActiveTrack as CanonicalTrackInfo | undefined;
+    if (initial && initial.canonicalId) {
+      void this.loadCanonicalTrack(initial, false);
+    }
 
     this.pollTimer = window.setInterval(() => {
       this.tick();
@@ -300,6 +312,27 @@ class UnifiedLyricsHub {
     }
   }
 
+  public subscribe(fn: Listener): () => void {
+    this.listeners.add(fn);
+    fn(this.state);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  public getState(): UnifiedLyricsState {
+    return this.state;
+  }
+
+  public getActiveAudio(): HTMLAudioElement | null {
+    if (typeof document === "undefined") return null;
+    const audios = Array.from(document.querySelectorAll("audio"));
+    const playing = audios.find((a) => !a.paused && a.readyState >= 1);
+    if (playing) return playing;
+    const loaded = audios.find((a) => a.currentSrc && Number.isFinite(a.duration) && a.duration > 0);
+    return loaded || audios[0] || null;
+  }
+
   private getLivePlaybackSec(): number {
     const a = this.getActiveAudio();
     if (a && Number.isFinite(a.duration) && a.duration > 0) {
@@ -323,79 +356,6 @@ class UnifiedLyricsHub {
     return this.msDurSec > 10 ? Math.round(this.msDurSec) : 0;
   }
 
-  private sanitizeLegacyOffsets() {
-    try {
-      const seedFixed = localStorage.getItem("wanzify_starboy_seed_fix_v2");
-      if (!seedFixed) {
-        const patchNode = (node: unknown): boolean => {
-          if (!node || typeof node !== "object") return false;
-          let changed = false;
-          if (Array.isArray(node)) {
-            for (const item of node) {
-              if (patchNode(item)) changed = true;
-            }
-            return changed;
-          }
-          const rec = node as Record<string, unknown>;
-          if (rec.videoId === "UceaB4D0jpo" && typeof rec.title === "string" && /starboy/i.test(rec.title)) {
-            rec.videoId = "34Na4j8AVgA";
-            changed = true;
-          }
-          for (const key of Object.keys(rec)) {
-            if (/offset/i.test(key) && typeof rec[key] === "number" && Math.abs(rec[key] as number) > 15000) {
-              rec[key] = 0;
-              changed = true;
-            } else if (rec[key] && typeof rec[key] === "object") {
-              if (patchNode(rec[key])) changed = true;
-            }
-          }
-          return changed;
-        };
-
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (!k || k === CACHE_KEY || k === MANUAL_KEY || k === OFFSET_KEY) continue;
-          const raw = localStorage.getItem(k);
-          if (!raw) continue;
-          if (raw.indexOf("UceaB4D0jpo") !== -1 || /offset/i.test(raw)) {
-            try {
-              const parsed = JSON.parse(raw);
-              if (patchNode(parsed)) {
-                localStorage.setItem(k, JSON.stringify(parsed));
-              }
-            } catch {
-              // ignore non-JSON
-            }
-          }
-        }
-        localStorage.setItem("wanzify_starboy_seed_fix_v2", "1");
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  public subscribe(fn: Listener): () => void {
-    this.listeners.add(fn);
-    fn(this.state);
-    return () => {
-      this.listeners.delete(fn);
-    };
-  }
-
-  public getState(): UnifiedLyricsState {
-    return this.state;
-  }
-
-  public getActiveAudio(): HTMLAudioElement | null {
-    if (typeof document === "undefined") return null;
-    const audios = Array.from(document.querySelectorAll("audio"));
-    const playing = audios.find((a) => !a.paused && a.readyState >= 1);
-    if (playing) return playing;
-    const loaded = audios.find((a) => a.currentSrc && Number.isFinite(a.duration) && a.duration > 0);
-    return loaded || audios[0] || null;
-  }
-
   public getCurrentAudioTimeMs(): number {
     return Math.round(this.getLivePlaybackSec() * 1000);
   }
@@ -411,19 +371,19 @@ class UnifiedLyricsHub {
   }
 
   private pushNativeLyrics(statusOverride?: UnifiedLyricsState["status"]) {
-    const nativeBridge = (window as unknown as Record<string, Record<string, (...args: unknown[]) => void>>).WanzifyNative;
-    if (!nativeBridge) return;
+    const nb = (window as unknown as Record<string, Record<string, (...args: unknown[]) => void>>).WanzifyNative;
+    if (!nb) return;
     const st = statusOverride || this.state.status;
+    const keyToPush = this.state.trackId || this.state.trackKey;
     try {
-      if (typeof nativeBridge.setSyncedLyrics === "function") {
-        nativeBridge.setSyncedLyrics(
-          this.state.trackKey,
-          JSON.stringify(this.state.lines),
-          st
-        );
+      if (typeof nb.setActiveTrackId === "function" && this.state.trackId) {
+        nb.setActiveTrackId(this.state.trackId);
       }
-      if (typeof nativeBridge.updateLyricOffset === "function") {
-        nativeBridge.updateLyricOffset(this.state.offsetMs);
+      if (typeof nb.setSyncedLyrics === "function") {
+        nb.setSyncedLyrics(keyToPush, JSON.stringify(this.state.lines), st);
+      }
+      if (typeof nb.updateLyricOffset === "function") {
+        nb.updateLyricOffset(this.state.offsetMs);
       }
     } catch {
       // ignore
@@ -431,8 +391,8 @@ class UnifiedLyricsHub {
   }
 
   private pushNativeAudioPosition(audio: HTMLAudioElement, force: boolean) {
-    const nativeBridge = (window as unknown as Record<string, Record<string, (...args: unknown[]) => void>>).WanzifyNative;
-    if (!nativeBridge || typeof nativeBridge.updatePosition !== "function") return;
+    const nb = (window as unknown as Record<string, Record<string, (...args: unknown[]) => void>>).WanzifyNative;
+    if (!nb || typeof nb.updatePosition !== "function") return;
     const now = Date.now();
     if (!force && now - this.lastNativePosSentAt < 180) return;
     this.lastNativePosSentAt = now;
@@ -442,13 +402,10 @@ class UnifiedLyricsHub {
     const rate = Number.isFinite(audio.playbackRate) ? audio.playbackRate : 1;
 
     try {
-      nativeBridge.updatePosition(cur * 1000, dur * 1000, rate);
-      if (typeof nativeBridge.setPlaybackRate === "function") {
-        nativeBridge.setPlaybackRate(rate);
-      }
-      // Pastikan status buffering otomatis bersih jika waktu pemutaran benar-benar bergerak
-      if (cur > this.lastKnownAudioTime + 0.05 && typeof nativeBridge.setBuffering === "function") {
-        nativeBridge.setBuffering(false);
+      nb.updatePosition(cur * 1000, dur * 1000, rate);
+      if (typeof nb.setPlaybackRate === "function") nb.setPlaybackRate(rate);
+      if (cur > this.lastKnownAudioTime + 0.05 && typeof nb.setBuffering === "function") {
+        nb.setBuffering(false);
       }
       this.lastKnownAudioTime = cur;
     } catch {
@@ -491,33 +448,19 @@ class UnifiedLyricsHub {
         nb?.setBuffering?.(true);
       }
     });
-    audio.addEventListener("loadedmetadata", () => {
-      onSync(true);
-      if (
-        this.state.title &&
-        Number.isFinite(audio.duration) &&
-        audio.duration > 10 &&
-        Math.abs(audio.duration - this.state.audioDurationSec) > 3
-      ) {
-        this.loadTrack(this.state.title, this.state.artist, true);
-      }
-    });
   }
 
   private updateActiveLineFromAudio(audio: HTMLAudioElement | null) {
     if (this.state.lines.length === 0) return;
-    const liveSec = audio && Number.isFinite(audio.duration) && audio.duration > 0
-      ? audio.currentTime
-      : this.getLivePlaybackSec();
+    const liveSec =
+      audio && Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.currentTime
+        : this.getLivePlaybackSec();
     const posMs = Math.max(0, Math.round(liveSec * 1000) + this.state.offsetMs + 90);
     const idx = findActiveIndex(this.state.lines, posMs);
     const nextLine = idx >= 0 && idx < this.state.lines.length ? this.state.lines[idx].l : "";
     if (idx !== this.state.activeIndex || nextLine !== this.state.activeLine) {
-      this.state = {
-        ...this.state,
-        activeIndex: idx,
-        activeLine: nextLine,
-      };
+      this.state = { ...this.state, activeIndex: idx, activeLine: nextLine };
       this.emit();
     }
   }
@@ -534,28 +477,52 @@ class UnifiedLyricsHub {
       this.updateActiveLineFromAudio(null);
     }
 
+    // Fallback sinkronisasi jika mediaSession berubah tanpa event MusicProvider
+    const active = (window as unknown as Record<string, unknown>).__wanzifyActiveTrack as CanonicalTrackInfo | undefined;
+    if (active && active.canonicalId && active.canonicalId !== this.state.trackId) {
+      void this.loadCanonicalTrack(active, false);
+      return;
+    }
+
     const ms = typeof navigator !== "undefined" ? navigator.mediaSession : null;
     const title = ms?.metadata?.title?.trim() || "";
-    const artist = ms?.metadata?.artist?.trim() || "WANZIFY";
-    if (title && title !== "WANZIFY") {
-      const nextKey = normalizeTrackKey(title, artist);
-      if (nextKey !== this.state.trackKey) {
-        this.loadTrack(title, artist, false);
+    const artist = ms?.metadata?.artist?.trim() || "Data belum tersedia";
+    if (!active && title && title !== "WANZIFY") {
+      let vid = "";
+      try {
+        for (const art of ms?.metadata?.artwork || []) {
+          const found = extractYouTubeVideoIdFromUrl(art?.src);
+          if (found) {
+            vid = found;
+            break;
+          }
+        }
+      } catch {
+        // ignore
+      }
+      const fallbackId = vid ? `yt:${vid}` : normalizeTrackKey(title, artist);
+      if (fallbackId !== this.state.trackId) {
+        void this.loadTrack(title, artist, false, vid);
       }
     }
   }
 
-  public getSavedOffsetMs(trackKey: string): number {
+  private getStorageKey(): string {
+    return this.state.trackId || this.state.trackKey;
+  }
+
+  public getSavedOffsetMs(idOrKey: string): number {
     const db = safeReadJson<Record<string, number>>(OFFSET_KEY, {});
-    const val = Number(db[trackKey] || 0);
+    const val = Number(db[idOrKey] || 0);
     return Number.isFinite(val) && Math.abs(val) <= 30000 ? val : 0;
   }
 
   public setOffsetMs(nextOffsetMs: number) {
-    if (!this.state.trackKey) return;
+    const storageKey = this.getStorageKey();
+    if (!storageKey) return;
     const clamped = Math.max(-30000, Math.min(30000, Math.round(nextOffsetMs)));
     const db = safeReadJson<Record<string, number>>(OFFSET_KEY, {});
-    db[this.state.trackKey] = clamped;
+    db[storageKey] = clamped;
     safeWriteJson(OFFSET_KEY, db);
 
     this.state = { ...this.state, offsetMs: clamped };
@@ -565,17 +532,18 @@ class UnifiedLyricsHub {
   }
 
   public saveManualLyrics(rawText: string, source = "manual", lrcDurationSec = 0) {
-    if (!this.state.trackKey) return;
+    const storageKey = this.getStorageKey();
+    if (!storageKey) return;
     const cleaned = rawText.trim();
-    const audio = this.getActiveAudio();
-    const audioDur = audio && Number.isFinite(audio.duration) ? audio.duration : this.state.audioDurationSec;
+    const audioDur = this.getLiveDurationSec() || this.state.audioDurationSec;
 
     const lrcLines = parseLrcString(cleaned);
     const isSynced = lrcLines.length > 0;
     const rawLines = isSynced ? lrcLines : buildPlainFallbackLines(cleaned, audioDur);
 
     const db = safeReadJson<Record<string, ManualLyricRecord>>(MANUAL_KEY, {});
-    db[this.state.trackKey] = {
+    db[storageKey] = {
+      trackId: storageKey,
       title: this.state.title,
       artist: this.state.artist,
       rawText: cleaned,
@@ -596,45 +564,71 @@ class UnifiedLyricsHub {
       tempoScale: aligned.tempoScale,
       isSynced,
       isManual: true,
+      verified: true,
       source,
       lrcDurationSec: lrcDurationSec || audioDur,
       status: aligned.lines.length > 0 ? "ready" : "unavailable",
+      statusMessage: aligned.lines.length > 0 ? "" : "Lyrics belum tersedia",
       activeIndex: -1,
       activeLine: "",
     };
     this.pushNativeLyrics();
-    this.updateActiveLineFromAudio(audio);
+    this.updateActiveLineFromAudio(this.getActiveAudio());
     this.emit();
   }
 
-  public getManualLyricsRaw(trackKey: string): string {
+  public getManualLyricsRaw(idOrKey: string): string {
     const db = safeReadJson<Record<string, ManualLyricRecord>>(MANUAL_KEY, {});
-    return db[trackKey]?.rawText || "";
+    return db[idOrKey]?.rawText || db[this.getStorageKey()]?.rawText || "";
   }
 
   public clearManualLyrics() {
-    if (!this.state.trackKey) return;
+    const storageKey = this.getStorageKey();
+    if (!storageKey) return;
     const db = safeReadJson<Record<string, ManualLyricRecord>>(MANUAL_KEY, {});
-    delete db[this.state.trackKey];
+    delete db[storageKey];
     safeWriteJson(MANUAL_KEY, db);
-    this.loadTrack(this.state.title, this.state.artist, true);
+    void this.loadTrack(this.state.title, this.state.artist, true, this.state.videoId);
   }
 
-  public async loadTrack(title: string, artist: string, forceRefresh = false) {
-    const key = normalizeTrackKey(title, artist);
-    const audio = this.getActiveAudio();
-    const audioDur = this.getLiveDurationSec();
-    const savedOffset = this.getSavedOffsetMs(key);
+  public async loadCanonicalTrack(info: CanonicalTrackInfo, forceRefresh = false) {
+    await this.loadTrack(
+      info.title,
+      info.artist,
+      forceRefresh,
+      info.videoId,
+      info.canonicalId,
+      info.uploader,
+      info.thumbnail,
+      info.duration
+    );
+  }
 
-    // Batalkan request lagu sebelumnya agar tidak menimpa lagu baru
+  public async loadTrack(
+    title: string,
+    artist: string,
+    forceRefresh = false,
+    explicitVideoId = "",
+    explicitCanonicalId = "",
+    explicitUploader = "",
+    explicitArtwork = "",
+    explicitDurationSec = 0
+  ) {
+    const videoId = isValidYouTubeId(explicitVideoId) ? explicitVideoId.trim() : "";
+    const trackKey = normalizeTrackKey(title, artist);
+    const trackId = explicitCanonicalId || (videoId ? `yt:${videoId}` : trackKey);
+    const audioDur = explicitDurationSec > 10 ? Math.round(explicitDurationSec) : this.getLiveDurationSec();
+    const savedOffset = this.getSavedOffsetMs(trackId);
+
+    // Batalkan request lama seketika (mencegah data lagu lama masuk ke lagu baru)
     this.abortController?.abort();
     const controller = new AbortController();
     this.abortController = controller;
     const token = ++this.fetchToken;
 
-    // 1. Cek database lirik manual terlebih dulu (prioritas tertinggi)
+    // 1. Cek database lirik manual berbasis Unique Track ID
     const manualDb = safeReadJson<Record<string, ManualLyricRecord>>(MANUAL_KEY, {});
-    const manual = manualDb[key];
+    const manual = manualDb[trackId];
     if (manual && manual.rawText.trim().length > 0) {
       const parsed = manual.isSynced
         ? parseLrcString(manual.rawText)
@@ -644,16 +638,22 @@ class UnifiedLyricsHub {
         : { lines: parsed, tempoScale: 1 };
 
       this.state = {
-        trackKey: key,
+        trackId,
+        trackKey,
+        videoId,
         title,
         artist,
+        uploader: explicitUploader || artist,
+        artwork: explicitArtwork,
         variant: "original",
         source: manual.source || "manual",
         isSynced: manual.isSynced,
         isManual: true,
+        verified: true,
         tempoScale: aligned.tempoScale,
         offsetMs: savedOffset,
         status: aligned.lines.length > 0 ? "ready" : "unavailable",
+        statusMessage: aligned.lines.length > 0 ? "" : "Lyrics belum tersedia",
         lines: aligned.lines,
         activeIndex: -1,
         activeLine: "",
@@ -661,53 +661,67 @@ class UnifiedLyricsHub {
         lrcDurationSec: manual.lrcDurationSec,
       };
       this.pushNativeLyrics();
-      this.updateActiveLineFromAudio(audio);
+      this.updateActiveLineFromAudio(this.getActiveAudio());
       this.emit();
       return;
     }
 
-    // 2. Cek cache lokal berdasarkan lagu & bucket durasi
-    const cacheId = `${key}|${Math.round(audioDur / 6)}`;
+    // 2. Cek cache lokal berbasis Unique Track ID (tidak pernah tertukar antar lagu)
+    const cacheId = `${trackId}|${Math.round(audioDur / 10)}`;
     if (!forceRefresh) {
       const cacheDb = safeReadJson<Record<string, { state: Partial<UnifiedLyricsState>; ts: number }>>(CACHE_KEY, {});
       const hit = cacheDb[cacheId];
-      if (hit && Array.isArray(hit.state.lines) && hit.state.lines.length > 0) {
+      if (hit && hit.state) {
+        const lines = Array.isArray(hit.state.lines) ? hit.state.lines : [];
+        const status = lines.length > 0 ? "ready" : "unavailable";
         this.state = {
-          trackKey: key,
-          title,
-          artist,
+          trackId,
+          trackKey,
+          videoId,
+          title: hit.state.title || title,
+          artist: hit.state.artist || artist,
+          uploader: hit.state.uploader || explicitUploader || artist,
+          artwork: explicitArtwork,
           variant: hit.state.variant || "original",
           source: hit.state.source || "cache",
           isSynced: Boolean(hit.state.isSynced),
           isManual: false,
+          verified: Boolean(hit.state.verified),
           tempoScale: hit.state.tempoScale || 1,
           offsetMs: savedOffset,
-          status: "ready",
-          lines: hit.state.lines,
+          status,
+          statusMessage: status === "ready" ? "" : "Lyrics belum tersedia",
+          lines,
           activeIndex: -1,
           activeLine: "",
           audioDurationSec: audioDur,
           lrcDurationSec: hit.state.lrcDurationSec || 0,
         };
-        this.pushNativeLyrics();
-        this.updateActiveLineFromAudio(audio);
+        this.pushNativeLyrics(status);
+        this.updateActiveLineFromAudio(this.getActiveAudio());
         this.emit();
         return;
       }
     }
 
-    // Bersihkan lirik lagu sebelumnya segera sebelum mengambil lirik baru
+    // 3. Bersihkan data lagu sebelumnya segera sebelum request baru
     this.state = {
-      trackKey: key,
-      title,
-      artist,
+      trackId,
+      trackKey,
+      videoId,
+      title: title || "Data belum tersedia",
+      artist: artist || "Data belum tersedia",
+      uploader: explicitUploader || artist || "Data belum tersedia",
+      artwork: explicitArtwork,
       variant: "original",
       source: "",
       isSynced: false,
       isManual: false,
+      verified: false,
       tempoScale: 1,
       offsetMs: savedOffset,
       status: "loading",
+      statusMessage: "Memuat lirik...",
       lines: [],
       activeIndex: -1,
       activeLine: "",
@@ -718,16 +732,52 @@ class UnifiedLyricsHub {
     this.emit();
 
     try {
-      let extractCurrentVideoId = "";
-      try {
-        const arts = navigator.mediaSession?.metadata?.artwork || [];
-        for (const art of arts) {
-          const m = String(art?.src || "").match(/\/vi\/([A-Za-z0-9_-]{11})\//);
-          if (m) { extractCurrentVideoId = m[1]; break; }
+      // 4. Verifikasi metadata resmi berdasarkan unique videoId (bila tersedia)
+      let queryTitle = title;
+      let queryArtist = artist;
+      let queryUploader = explicitUploader || artist;
+      let isVerifiedMeta = false;
+
+      if (videoId) {
+        const verifiedMeta = await verifyTrackViaServer(videoId, controller.signal);
+        if (token !== this.fetchToken) return;
+        if (verifiedMeta && verifiedMeta.verified) {
+          isVerifiedMeta = true;
+          if (!queryTitle || queryTitle === "Data belum tersedia" || queryTitle === "WANZIFY") {
+            queryTitle = verifiedMeta.title;
+          }
+          if (!queryArtist || queryArtist === "Data belum tersedia" || queryArtist === "WANZIFY") {
+            queryArtist = verifiedMeta.artist;
+          }
+          if (verifiedMeta.uploader) {
+            queryUploader = verifiedMeta.uploader;
+          }
         }
-      } catch {}
-      const url = `/api/music/lyrics/universal?title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}${audioDur > 0 ? `&duration=${audioDur}` : ""}${extractCurrentVideoId ? `&videoId=${encodeURIComponent(extractCurrentVideoId)}` : ""}`;
-      const res = await fetch(url, { signal: controller.signal });
+      }
+
+      if (!queryTitle || queryTitle === "Data belum tersedia") {
+        this.state = {
+          ...this.state,
+          status: "unavailable",
+          statusMessage: "Lyrics belum tersedia",
+          lines: [],
+        };
+        this.pushNativeLyrics("unavailable");
+        this.emit();
+        return;
+      }
+
+      // 5. Ambil lirik terverifikasi menggunakan ID + judul + artis + uploader + durasi
+      const qs = new URLSearchParams();
+      qs.set("title", queryTitle);
+      if (queryArtist && queryArtist !== "Data belum tersedia") qs.set("artist", queryArtist);
+      if (queryUploader && queryUploader !== "Data belum tersedia") qs.set("uploader", queryUploader);
+      if (audioDur > 0) qs.set("duration", String(audioDur));
+      if (videoId) qs.set("videoId", videoId);
+
+      const res = await fetch(`/api/music/lyrics/universal?${qs.toString()}`, {
+        signal: controller.signal,
+      });
       if (token !== this.fetchToken) return;
       const data = res.ok ? await res.json() : null;
       if (token !== this.fetchToken) return;
@@ -745,16 +795,22 @@ class UnifiedLyricsHub {
 
         if (aligned.lines.length > 0) {
           this.state = {
-            trackKey: key,
-            title,
-            artist,
+            trackId,
+            trackKey,
+            videoId,
+            title: queryTitle,
+            artist: queryArtist,
+            uploader: queryUploader,
+            artwork: explicitArtwork,
             variant,
             source: String(best.source || "lrclib"),
             isSynced,
             isManual: false,
+            verified: isVerifiedMeta || Boolean(best.confidence >= 60),
             tempoScale: aligned.tempoScale,
             offsetMs: savedOffset,
             status: "ready",
+            statusMessage: "",
             lines: aligned.lines,
             activeIndex: -1,
             activeLine: "",
@@ -762,18 +818,19 @@ class UnifiedLyricsHub {
             lrcDurationSec: lrcDur,
           };
 
-          // Simpan ke cache LRU
           const cacheDb = safeReadJson<Record<string, { state: Partial<UnifiedLyricsState>; ts: number }>>(CACHE_KEY, {});
           const keys = Object.keys(cacheDb);
-          if (keys.length >= MAX_CACHE && !cacheDb[cacheId]) {
-            delete cacheDb[keys[0]];
-          }
+          if (keys.length >= MAX_CACHE && !cacheDb[cacheId]) delete cacheDb[keys[0]];
           cacheDb[cacheId] = {
             ts: Date.now(),
             state: {
+              title: this.state.title,
+              artist: this.state.artist,
+              uploader: this.state.uploader,
               variant: this.state.variant,
               source: this.state.source,
               isSynced: this.state.isSynced,
+              verified: this.state.verified,
               tempoScale: this.state.tempoScale,
               lines: this.state.lines,
               lrcDurationSec: this.state.lrcDurationSec,
@@ -790,7 +847,12 @@ class UnifiedLyricsHub {
 
       this.state = {
         ...this.state,
+        title: queryTitle,
+        artist: queryArtist,
+        uploader: queryUploader,
+        verified: isVerifiedMeta,
         status: "unavailable",
+        statusMessage: "Lyrics belum tersedia",
         lines: [],
         activeIndex: -1,
         activeLine: "",
@@ -802,6 +864,7 @@ class UnifiedLyricsHub {
       this.state = {
         ...this.state,
         status: "unavailable",
+        statusMessage: "Lyrics belum tersedia",
         lines: [],
         activeIndex: -1,
         activeLine: "",

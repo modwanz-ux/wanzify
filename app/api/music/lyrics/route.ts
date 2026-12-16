@@ -26,6 +26,7 @@ export async function GET(request: Request) {
       searchParams.get("artistName") ||
       ""
     ).trim();
+    const uploader = (searchParams.get("uploader") || "").trim();
     const videoId = (searchParams.get("videoId") || searchParams.get("id") || "").trim();
     const duration = Number(searchParams.get("duration") || 0) || 0;
 
@@ -44,6 +45,7 @@ export async function GET(request: Request) {
         isSynced: false,
         hasSyncedLyrics: false,
         source: "NONE",
+        message: "Lyrics belum tersedia",
         provider: "NONE",
         lines: [],
         plainLyrics: "",
@@ -53,7 +55,7 @@ export async function GET(request: Request) {
       });
     }
 
-    const result = await fetchUniversalLyrics({ title, artist, duration });
+    const result = await fetchUniversalLyrics({ title, artist, uploader, duration });
     const best = result.best;
 
     if (!best) {
@@ -63,6 +65,7 @@ export async function GET(request: Request) {
         isSynced: false,
         hasSyncedLyrics: false,
         source: "NONE",
+        message: "Lyrics belum tersedia",
         provider: "NONE",
         lines: [],
         plainLyrics: "",
@@ -124,6 +127,7 @@ export async function GET(request: Request) {
       isSynced: false,
       hasSyncedLyrics: false,
       source: "NONE",
+        message: "Lyrics belum tersedia",
       provider: "NONE",
       lines: [],
       plainLyrics: "",
